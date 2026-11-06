@@ -1,4 +1,6 @@
-"""Forward-only FV3-HIRES (HiResW FV3) fetcher for the training data store, cropped to Missouri.
+"""RETIRED - NOAA no longer serves HiResW FV3; kept only so cached history and old imports still resolve.
+
+Forward-only FV3-HIRES (HiResW FV3) fetcher for the training data store, cropped to Missouri.
 
 Mirrors spatial/hrrr_capture.py's fetch/validate/sanitize pattern, with two
 structural differences forced by what this product actually is:

@@ -1,26 +1,25 @@
 """
-Build the blended HRRR + RRFS + FV3-HIRES county-day panel for fire_weather_index.
+Build the blended HRRR + RRFS county-day panel for fire_weather_index.
 
 HRRR is the required backbone (full history, proven extraction - the same
-approach risk_fusion/build_county_days.py already uses). RRFS and FV3-HIRES
-contribute additional, independently-captured versions of the same
-variables (see spatial/rrfs_capture.py and spatial/fv3hires_capture.py -
-both write the exact same variable names as HRRR: t2m, r2, u10, v10, tp,
-optionally gust) wherever a cached run exists for a given county-day. The
-per-source extraction logic below (_process_one_run) is therefore a single
-generic function, not three copies - each source just brings its own
+approach risk_fusion/build_county_days.py already uses). RRFS contributes
+an additional, independently-captured version of the same variables (see
+spatial/rrfs_capture.py - it writes the exact same variable names as HRRR:
+t2m, r2, u10, v10, tp, optionally gust) wherever a cached run exists for a
+given county-day. The per-source extraction logic below (_process_one_run)
+is therefore a single generic function - each source just brings its own
 cell_to_fips map and cached file glob.
+
+FV3-HIRES (HiResW FV3) is RETIRED and no longer blended: NOAA stopped serving
+it, and the API's live blend dropped it, so training on it would not match what
+is served. Old cached fv3hires_*.nc files are ignored. The fv3hires_available
+column is kept (always False) only so older panels/consumers still line up.
 
 Blending: for each (county, day), whichever sources produced a row
 contribute to a simple mean of that variable - HRRR is never overridden,
-only averaged WITH RRFS/FV3-HIRES when they're also present. rrfs_available
-/ fv3hires_available flags record which rows actually got a contribution
-from each source, so a future retrain can tell blended-input rows apart
-from HRRR-only ones without re-deriving it.
-
-FV3-HIRES's temp_max_c is built from its (TMAX+TMIN)/2 proxy (see
-fv3hires_capture.py's module docstring) - averaged in like everything
-else, but this is a real caveat on precision, not just a naming detail.
+only averaged WITH RRFS when it's also present. rrfs_available flags which
+rows actually got a contribution from RRFS, so a future retrain can tell
+blended-input rows apart from HRRR-only ones without re-deriving it.
 
 Usage:
     python -m fire_weather_index.build_county_days --limit 60
@@ -58,9 +57,6 @@ SOURCES = {
     "rrfs": {"cache_dir": paths.CACHE_RRFS_DIR, "glob": "rrfs_*.nc",
              "filename_re": re.compile(r"rrfs_(\d{8})_(\d{2})z_f\d{2}-\d{2}\.nc$"),
              "cell_cells": PACKAGE_DIR / "county_cells_rrfs.json"},
-    "fv3hires": {"cache_dir": paths.CACHE_FV3HIRES_DIR, "glob": "fv3hires_*.nc",
-                 "filename_re": re.compile(r"fv3hires_(\d{8})_(\d{2})z_f\d{2}-\d{2}\.nc$"),
-                 "cell_cells": PACKAGE_DIR / "county_cells_fv3hires.json"},
 }
 
 BLEND_COLUMNS = ["temp_max_c", "rh_mean", "rh_min_afternoon", "wind_kts_max", "wind_kts_p90",
@@ -179,24 +175,23 @@ def build_source_panel(source: str, limit: Optional[int] = None, since: Optional
     return panel.sort_values("run_id").drop_duplicates(["county_fips", "valid_local_date"], keep="last")
 
 
-def blend_sources(hrrr: pd.DataFrame, rrfs: pd.DataFrame, fv3hires: pd.DataFrame) -> pd.DataFrame:
-    """Outer-joins the three per-source panels on (county_fips,
-    valid_local_date) and averages BLEND_COLUMNS across whichever sources
-    have a value for that row - HRRR is never overridden, only ever
-    averaged together with RRFS/FV3-HIRES when they're also present.
-    rrfs_available/fv3hires_available flags which rows got a contribution
-    from that source."""
+def blend_sources(hrrr: pd.DataFrame, rrfs: pd.DataFrame) -> pd.DataFrame:
+    """Left-joins the RRFS panel onto HRRR on (county_fips, valid_local_date)
+    and averages BLEND_COLUMNS across whichever of the two have a value for
+    that row - HRRR is never overridden, only ever averaged together with
+    RRFS when it's also present. rrfs_available flags which rows got a
+    contribution from RRFS. fv3hires_available is always False (retired
+    source, kept as a column for schema compatibility)."""
     key = ["county_fips", "valid_local_date"]
     hrrr = hrrr.rename(columns={c: f"{c}__hrrr" for c in BLEND_COLUMNS})
     rrfs = rrfs.rename(columns={c: f"{c}__rrfs" for c in BLEND_COLUMNS})[key + [f"{c}__rrfs" for c in BLEND_COLUMNS]]
-    fv3hires = fv3hires.rename(columns={c: f"{c}__fv3hires" for c in BLEND_COLUMNS})[key + [f"{c}__fv3hires" for c in BLEND_COLUMNS]]
 
-    merged = hrrr.merge(rrfs, on=key, how="left").merge(fv3hires, on=key, how="left")
+    merged = hrrr.merge(rrfs, on=key, how="left")
     merged["rrfs_available"] = merged[f"{BLEND_COLUMNS[0]}__rrfs"].notna()
-    merged["fv3hires_available"] = merged[f"{BLEND_COLUMNS[0]}__fv3hires"].notna()
+    merged["fv3hires_available"] = False
 
     for column in BLEND_COLUMNS:
-        source_columns = [f"{column}__hrrr", f"{column}__rrfs", f"{column}__fv3hires"]
+        source_columns = [f"{column}__hrrr", f"{column}__rrfs"]
         merged[column] = merged[source_columns].mean(axis=1, skipna=True)
         merged = merged.drop(columns=source_columns)
 
@@ -258,11 +253,9 @@ def build(limit: Optional[int] = None, since: Optional[date] = None) -> pd.DataF
 
     print("Building RRFS panel (blend input)...")
     rrfs = build_source_panel("rrfs")
-    print("Building FV3-HIRES panel (blend input)...")
-    fv3hires = build_source_panel("fv3hires")
 
-    print(f"  hrrr rows={len(hrrr)} rrfs rows={len(rrfs)} fv3hires rows={len(fv3hires)}")
-    blended = blend_sources(hrrr, rrfs, fv3hires)
+    print(f"  hrrr rows={len(hrrr)} rrfs rows={len(rrfs)}")
+    blended = blend_sources(hrrr, rrfs)
     panel = add_stateful_features(blended, precip_normals=_load_county_precip_normals())
     return add_antecedent_precip(panel)
 
@@ -282,7 +275,7 @@ def main():
     panel.to_csv(args.output, index=False)
     print(f"Wrote {args.output}: {len(panel)} rows, {panel['county_fips'].nunique()} counties, "
           f"{panel['valid_local_date'].nunique()} distinct days, "
-          f"rrfs_available={int(panel['rrfs_available'].sum())}, fv3hires_available={int(panel['fv3hires_available'].sum())}")
+          f"rrfs_available={int(panel['rrfs_available'].sum())}")
 
 
 if __name__ == "__main__":

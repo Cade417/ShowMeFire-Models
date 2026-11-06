@@ -5,7 +5,7 @@ Replaces the logic that used to be duplicated between
 scripts/sync_training_data.py and scripts/acquire_training_data.py. Step
 order rule (unchanged from both of those): Synoptic obs -> HRRR -> RTMA-for-
 HRRR, since RTMA backfill discovers its analysis window from local HRRR
-valid times. RRFS/FV3-HIRES/archive-zip-rsync are independent and run after.
+valid times. RRFS/archive-zip-rsync are independent and run after.
 A failed step does not abort the run - every underlying puller already
 tolerates partial failure and resumes on the next run; this just records
 and surfaces the exit code.
@@ -15,7 +15,7 @@ Usage:
     python -m pipeline.run --dry-run
     python -m pipeline.run --status
     python -m pipeline.run --only synoptic,rrfs
-    python -m pipeline.run --skip fv3hires --skip archives
+    python -m pipeline.run --skip rrfs --skip archives
 """
 from __future__ import annotations
 

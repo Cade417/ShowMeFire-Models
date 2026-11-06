@@ -18,7 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # Steps that accept --days-back (RTMA derives its window from local HRRR
 # valid times instead - see scripts/backfill_rtma_for_hrrr.py).
-STEPS_SUPPORTING_DAYS_BACK = {"synoptic", "hrrr", "rrfs", "fv3hires"}
+STEPS_SUPPORTING_DAYS_BACK = {"synoptic", "hrrr", "rrfs"}
 
 
 @dataclass
@@ -77,7 +77,16 @@ DATA_SOURCES: List[DataSource] = [
         manifest_key="restored", supports_force=False, supports_window_args=False,
         note="Materializes whatever scripts/migration/r2_pull.py already pulled from R2 into the "
              "working cache dirs, before any of the sources below hit the network. Covers hrrr/rrfs/"
-             "observations only - RTMA and FV3-HIRES were never archived to R2 (see pipeline/r2_restore.py).",
+             "observations only - RTMA comes from the day_restore step below (see pipeline/r2_restore.py).",
+    ),
+    DataSource(
+        key="day_restore", label="Restore nightly day-archive bundles (no network)",
+        script=REPO_ROOT / "pipeline" / "day_restore.py",
+        manifest_path=paths.DATA_ROOT / "day_restore_manifest.json",
+        manifest_key="restored", supports_force=False,
+        note="Unpacks the day-archive zips under SMF_DATA_ROOT/r2_pull/day-archive into cache/ (hrrr, rtma, rrfs, "
+             "ensemble) and archive/ (raw_data, forecasts), verified against each bundle's manifest sha256s. Unlike "
+             "r2_restore this includes RTMA and the ensemble members. Never overwrites existing files.",
     ),
     DataSource(
         key="synoptic", label="Synoptic station observations",
@@ -105,13 +114,9 @@ DATA_SOURCES: List[DataSource] = [
         manifest_key="cycles", default_days_back=21,
         note="Only the 00/06/12/18 UTC cycles exist; bucket starts 2026-08-12, nothing before that.",
     ),
-    DataSource(
-        key="fv3hires", label="FV3-HIRES cycles (NOMADS)",
-        script=REPO_ROOT / "scripts" / "capture_fv3hires.py",
-        manifest_path=paths.CACHE_FV3HIRES_DIR / "capture_manifest.json",
-        manifest_key="cycles", default_days_back=3, supports_force=False,
-        note="NOMADS short rolling window - a missed cycle cannot be recovered later.",
-    ),
+    # FV3-HIRES (HiResW FV3) is retired - NOAA no longer serves it - so it is deliberately not a
+    # data source anymore (the API's forecast_v1 and the FWSI blend dropped it too).
+    # scripts/capture_fv3hires.py stays on disk, unreferenced, for the history already captured.
     DataSource(
         key="archives", label="Archive zip pull (server rsync)",
         script=REPO_ROOT / "scripts" / "pull_archives.sh",
@@ -127,9 +132,28 @@ DATA_SOURCES_BY_KEY = {source.key: source for source in DATA_SOURCES}
 # network - fills in whatever's already sitting in the pulled R2 mirror so
 # the network-bound steps below have less to actually fetch), then Synoptic
 # obs -> HRRR -> RTMA-for-HRRR (RTMA's window depends on locally cached HRRR
-# valid times, so HRRR must run first). RRFS/FV3-HIRES/archives are independent.
-SEQUENCED_STEPS = ("r2_restore", "synoptic", "hrrr", "rtma")
-INDEPENDENT_STEPS = ("rrfs", "fv3hires", "archives")
+# valid times, so HRRR must run first). RRFS/archives are independent.
+SEQUENCED_STEPS = ("r2_restore", "day_restore", "synoptic", "hrrr", "rtma")
+INDEPENDENT_STEPS = ("rrfs", "archives")
+
+
+@dataclass
+class TrainStep:
+    """One command in a multi-step training chain (see TrainTarget.steps)."""
+    label: str
+    module: Optional[str] = None
+    script: Optional[Path] = None
+    args: List[str] = field(default_factory=list)
+
+    def available(self) -> bool:
+        return True if self.module else bool(self.script and self.script.exists())
+
+    def build_command(self, args: Optional[List[str]] = None) -> List[str]:
+        """`args` overrides self.args - used by pipeline/train_steps.py once placeholders are resolved."""
+        args = self.args if args is None else args
+        if self.module:
+            return [sys.executable, "-m", self.module, *args]
+        return [sys.executable, str(self.script), *args]
 
 
 @dataclass
@@ -143,13 +167,23 @@ class TrainTarget:
     extra_args: List[str] = field(default_factory=list)
     cwd: Path = REPO_ROOT
     note: str = ""
+    # Families with no single entrypoint (the spatial/station fits) list their
+    # steps here instead. The target still runs as ONE subprocess
+    # (`python -m pipeline.train_steps <model_type>`), which runs the steps in
+    # order and stops at the first failure, so the dashboard, job log and CLI
+    # all treat it exactly like a single-script target.
+    steps: List[TrainStep] = field(default_factory=list)
 
     def available(self) -> bool:
+        if self.steps:
+            return all(step.available() for step in self.steps)
         if self.module:
             return True  # resolved at run time by -m; failure surfaces in the job log
         return bool(self.script and self.script.exists())
 
     def build_command(self) -> List[str]:
+        if self.steps:
+            return [sys.executable, "-m", "pipeline.train_steps", self.model_type]
         if self.module:
             return [sys.executable, "-m", self.module, *self.extra_args]
         return [sys.executable, str(self.script), *self.extra_args]
@@ -192,11 +226,108 @@ TRAIN_TARGETS: List[TrainTarget] = [
         note="Fits nothing until human-reviewed negatives exist; writes a beta bundle for SHADOW scoring only",
     ),
 ]
-# Model families without a single-command retrain (spatial v4/v5/hybrid/
-# station-sequence are each a multi-step fit -> calibrate -> evaluate ->
-# register pipeline) are intentionally left out of TRAIN_TARGETS rather than
-# guessing a step order. Add them here once a specific pipeline step order
-# is decided - see docs/pipeline_dashboard.md for how.
+
+
+def _step(label: str, relative_script: str, *args: str) -> TrainStep:
+    return TrainStep(label=label, script=REPO_ROOT / relative_script, args=list(args))
+
+
+# Step orders below come from docs/spatial_fuel_moisture_runbook.md, checked
+# against each script's own argparse/prerequisites (2026-11-05). Placeholders
+# ({env:...}, {latest:...}) are resolved by pipeline/train_steps.py. Every one
+# of these is resumable from a failed step: python -m pipeline.train_steps <type> --from-step N
+_ALIGNED_DATA_STEPS = [
+    _step("Build aligned station dataset", "spatial/build_aligned_dataset.py", "--max-initial-age-hours", "3"),
+    _step("Coverage report", "spatial/coverage_report.py"),
+    _step("Baseline metrics", "spatial/evaluate_baselines.py"),
+]
+_STATION_CHECKPOINT = "{latest:models/experiments/station_selected_*.pt}"
+
+TRAIN_TARGETS += [
+    TrainTarget(
+        model_type="fire_danger", label="Fire danger XGBoost (standalone)",
+        script=REPO_ROOT / "fire-danger-model" / "run_pipeline.py",
+        note="Standalone prep + train + evaluate under SMF_DATA_ROOT/fire-danger-model; registers nothing and no "
+             "live code loads a registry fire_danger model. Needs data/final_training_data.csv (fuel-moisture data prep).",
+    ),
+    TrainTarget(
+        model_type="fuel_moisture_station_sequence", label="Station-sequence fuel moisture (pre-guard)",
+        steps=[
+            *_ALIGNED_DATA_STEPS,
+            _step("Tune + select checkpoint (12 configs x 3 folds, resumable)", "spatial/tune_station_sequence.py"),
+            _step("Evaluate selected checkpoint on the locked holdout", "spatial/evaluate_station_candidate.py",
+                  "--checkpoint", _STATION_CHECKPOINT),
+            _step("Spatial/station gate", "spatial/check_spatial_gate.py"),
+            _step("Register local beta", "spatial/register_station_candidate.py", "--checkpoint", _STATION_CHECKPOINT),
+        ],
+        note="Torch; CUDA used if available (run spatial/env_check.py first for a full run). Registers locally only "
+             "if the final evaluation passes. The checkpoint passed on is the newest station_selected_*.pt.",
+    ),
+    TrainTarget(
+        model_type="fuel_moisture_station_hybrid", label="Station hybrid V3 (search, fit, calibrate)",
+        steps=[
+            _step("Build aligned station dataset", "spatial/build_aligned_dataset.py", "--max-initial-age-hours", "3"),
+            _step("Search (resumable)", "spatial/search_hybrid_station.py"),
+            _step("Fit candidate", "spatial/fit_hybrid_station.py"),
+            _step("Calibrate", "spatial/calibrate_hybrid_station.py"),
+            _step("Final evaluation", "spatial/evaluate_hybrid_station.py"),
+            _step("Hybrid gate", "spatial/check_hybrid_gate.py"),
+            _step("Register local beta", "spatial/register_hybrid_station.py"),
+        ],
+        note="Torch + XGBoost. The final evaluation refuses to overwrite an existing report, so a full re-run needs "
+             "the old hybrid_v3 report/candidate moved aside first. Not wired to promotion anywhere yet.",
+    ),
+    TrainTarget(
+        model_type="fuel_moisture_station_guarded", label="V4 guarded (builds a SHADOW candidate)",
+        steps=[
+            _step("Validate precipitation rebuild", "spatial/validate_precip_rebuild.py"),
+            _step("Enrich V4 dataset", "spatial/enrich_v4_dataset.py"),
+            _step("Prepare V4 split", "spatial/prepare_v4.py"),
+            _step("Search base model (resumable)", "spatial/search_v4_base.py"),
+            _step("Search residual model (resumable)", "spatial/search_v4_residual.py", "--epochs", "25", "--patience", "5"),
+            _step("Fit candidate", "spatial/fit_v4.py"),
+            _step("Calibrate", "spatial/calibrate_v4.py"),
+            _step("Development evaluation", "spatial/evaluate_v4_development.py"),
+            _step("Export shadow bundle", "spatial/shadow_export_v4.py"),
+        ],
+        note="Stops at the shadow export: local registration (register_v4.py) needs 30+ days of prospective evidence "
+             "and a passing write-once prospective report, so it is deliberately not a step. Needs the precipitation "
+             "aligned dataset and reports/hybrid_v3_split_manifest.json (run the hybrid search first). enrich/fit/"
+             "calibrate refuse to overwrite earlier output. check_v4_gate.py and register_v4.py default to "
+             "different evaluation filenames - pass --evaluation explicitly when running them by hand.",
+    ),
+    TrainTarget(
+        model_type="fuel_moisture_station_summer_guarded", label="V5 summer-guarded (offline beta)",
+        steps=[
+            _step("Prepare V5 split", "spatial/prepare_v5.py"),
+            _step("Search (resumable)", "spatial/search_v5.py"),
+            _step("Fit candidate", "spatial/fit_v5.py"),
+            _step("Offline policy-V2 evaluation", "spatial/evaluate_v5_offline_v2.py"),
+            _step("Register local beta", "spatial/register_v5_beta.py"),
+        ],
+        note="Needs the V4 dataset and reports/v4_precipitation-v1_split_manifest.json (from prepare_v4.py). fit_v5 "
+             "refuses a non-empty candidate dir and the offline evaluation refuses to overwrite its report.",
+    ),
+    TrainTarget(
+        model_type="fire_behavior_static", label="Fire-behavior static bundle (LANDFIRE + 3DEP)",
+        steps=[
+            _step("Download LANDFIRE + 3DEP rasters", "static_features/download_fire_behavior_assets.py",
+                  "--email", "{env:SMF_LFPS_EMAIL}", "--landfire-release", "{env:SMF_LANDFIRE_RELEASE}"),
+            _step("Build bundle", "static_features/build_fire_behavior_bundle.py",
+                  "--hrrr", "{env:SMF_REFERENCE_HRRR}", "--version", "{env:SMF_FIRE_BEHAVIOR_VERSION}"),
+            _step("Register local beta", "pipelines/register_fire_behavior_static.py",
+                  "--bundle", "{latest:static/bundles/fire_behavior_static_*.nc}"),
+        ],
+        note="Needs SMF_LFPS_EMAIL, SMF_LANDFIRE_RELEASE (e.g. LF2024), SMF_REFERENCE_HRRR (a cropped HRRR .nc; "
+             "static_features/download_reference_hrrr.py makes one) and SMF_FIRE_BEHAVIOR_VERSION. Asset-only: "
+             "not trained.",
+    ),
+]
+# NOT registered: fuel_moisture_spatial. Its ablation step (spatial/run_ablation.py)
+# calls train_spatial._gate(), which reads reports/sequence_metrics.json - a file
+# nothing in this repo writes - so the step cannot pass without --force, which the
+# runbook forbids for a registrable candidate. Run its steps by hand per
+# docs/spatial_fuel_moisture_runbook.md until that is resolved.
 
 TRAIN_TARGETS_BY_TYPE = {target.model_type: target for target in TRAIN_TARGETS}
 

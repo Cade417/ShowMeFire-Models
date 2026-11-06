@@ -26,7 +26,7 @@ from scripts import check_environment
 from scripts import raw_archive_coverage_report
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
-STEP_ORDER = ("r2_restore", "synoptic", "hrrr", "rtma")
+STEP_ORDER = ("r2_restore", "day_restore", "synoptic", "hrrr", "rtma")
 
 
 class StepResult(NamedTuple):

@@ -48,9 +48,7 @@ def build_report(panel_path: Path = None) -> dict:
                   "reason": "fraction of county-days with at least one usable factor (denominator > 0 in compute_score)"})
 
     rrfs_fraction = float(panel["rrfs_available"].mean()) if "rrfs_available" in panel else 0.0
-    fv3hires_fraction = float(panel["fv3hires_available"].mean()) if "fv3hires_available" in panel else 0.0
     gates.append(_coverage_gate("rrfs_coverage_fraction", rrfs_fraction))
-    gates.append(_coverage_gate("fv3hires_coverage_fraction", fv3hires_fraction))
 
     monotonicity = calibration["monotonicity"]
     if monotonicity.get("status") == "skipped":

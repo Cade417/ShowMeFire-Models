@@ -214,8 +214,7 @@ def render_pixel_map(hrrr_path: Path, bundle: Dict, run_dt: datetime, out_path: 
     from matplotlib.path import Path as MplPath
 
     rrfs_path = _find_matching_cached_file("rrfs", run_dt)
-    fv3hires_path = _find_matching_cached_file("fv3hires", run_dt)
-    grids = grid_score.compute_blended_factor_grids(hrrr_path, rrfs_path=rrfs_path, fv3hires_path=fv3hires_path)
+    grids = grid_score.compute_blended_factor_grids(hrrr_path, rrfs_path=rrfs_path)
 
     # Real antecedent rain (prior cached HRRR days), same fix as the
     # county-day path - a place that got soaked yesterday with nothing
@@ -325,7 +324,6 @@ def render_pixel_map(hrrr_path: Path, bundle: Dict, run_dt: datetime, out_path: 
     cbar.set_ticklabels(PRODUCTION_LABELS)
 
     rrfs_pct = 100.0 * grids.get("rrfs_coverage_fraction", 0.0)
-    fv3hires_pct = 100.0 * grids.get("fv3hires_coverage_fraction", 0.0)
     add_title_and_branding(
         fig, "Missouri Peak Fire Danger Forecast\n(Fire Weather Severity Index)",
         f"Model Run: {run_dt.strftime('%Y-%m-%d %HZ')} | Valid: {run_dt.strftime('%Y-%m-%d')}",
@@ -335,8 +333,8 @@ def render_pixel_map(hrrr_path: Path, bundle: Dict, run_dt: datetime, out_path: 
         "via calibrated score percentiles - not the same computation as\n"
         "the public if/then rule-based Fire Danger category.\n\n"
         f"Data Source: HRRR (backbone, every pixel) blended with RRFS\n"
-        f"({rrfs_pct:.0f}% of pixels) and FV3-HIRES ({fv3hires_pct:.0f}% of pixels),\n"
-        f"each regridded onto HRRR's own grid. Precip includes\n"
+        f"({rrfs_pct:.0f}% of pixels), regridded onto HRRR's own grid.\n"
+        f"Precip includes\n"
         f"{antecedent_days}/3 days of real antecedent rain, fuel-type-\n"
         "aware relief threshold | ShowMeFire fire_weather_index\n"
         "For More Info, Visit ShowMeFire.org",
@@ -383,7 +381,6 @@ def render_county_map(out_df: pd.DataFrame, run_dt: datetime, out_path: Path) ->
     cax.legend(handles=legend_handles, loc="center", fontsize=9, frameon=False)
 
     rrfs_pct = 100.0 * out_df["rrfs_available"].mean() if "rrfs_available" in out_df else 0.0
-    fv3hires_pct = 100.0 * out_df["fv3hires_available"].mean() if "fv3hires_available" in out_df else 0.0
     add_title_and_branding(
         fig, "Missouri Peak Fire Danger Forecast\n(Fire Weather Severity Index)",
         f"Model Run: {run_dt.strftime('%Y-%m-%d %HZ')} | Valid: {run_dt.strftime('%Y-%m-%d')}",
@@ -393,8 +390,8 @@ def render_county_map(out_df: pd.DataFrame, run_dt: datetime, out_path: Path) ->
         "via calibrated score percentiles - not the same computation as\n"
         "the public if/then rule-based Fire Danger category.\n\n"
         f"Data Source: HRRR (backbone, 100% of counties) blended with\n"
-        f"RRFS ({rrfs_pct:.0f}% of counties) and FV3-HIRES ({fv3hires_pct:.0f}% of\n"
-        "counties) where cached history is available | ShowMeFire\n"
+        f"RRFS ({rrfs_pct:.0f}% of counties) where cached history\n"
+        "is available | ShowMeFire\n"
         "fire_weather_index\n"
         "For More Info, Visit ShowMeFire.org",
     )
@@ -472,13 +469,12 @@ def main():
         fetch_hrrr(run_dt)
 
     if args.fetch:
-        # Pull THIS cycle's RRFS/FV3-HIRES directly, on demand - no
-        # scheduled/background task required. Best-effort and non-fatal:
-        # RRFS only publishes at 0/6/12/18z (spatial.rrfs_capture.
-        # NA_PRODUCT_CYCLE_HOURS) and FV3-HIRES may not have posted yet for
-        # a very recent cycle - either way, render_pixel_map's blending
-        # already degrades gracefully (0% coverage, not an error) when a
-        # source isn't available, same as before this fetch existed.
+        # Pull THIS cycle's RRFS directly, on demand - no scheduled/
+        # background task required. Best-effort and non-fatal: RRFS only
+        # publishes at 0/6/12/18z (spatial.rrfs_capture.NA_PRODUCT_CYCLE_HOURS)
+        # - render_pixel_map's blending already degrades gracefully (0%
+        # coverage, not an error) when a source isn't available.
+        # (FV3-HIRES is retired and no longer fetched.)
         print(f"Fetching RRFS {run_dt:%Y-%m-%d %H}z...")
         try:
             from spatial.rrfs_capture import fetch_rrfs
@@ -486,20 +482,13 @@ def main():
         except Exception as exc:
             print(f"  RRFS fetch skipped: {exc}")
 
-        print(f"Fetching FV3-HIRES {run_dt:%Y-%m-%d %H}z...")
-        try:
-            from spatial.fv3hires_capture import fetch_fv3hires
-            fetch_fv3hires(run_dt)
-        except Exception as exc:
-            print(f"  FV3-HIRES fetch skipped: {exc}")
-
     if not args.candidate_dir.exists():
         raise SystemExit(
             f"No registered bundle at {args.candidate_dir}. Run `python -m fire_weather_index.register_beta` first "
             "(needs `python -m fire_weather_index.evaluate` to have produced a passing report)."
         )
 
-    print("Building the county-day panel (HRRR backbone + whatever RRFS/FV3-HIRES history is cached)...")
+    print("Building the county-day panel (HRRR backbone + whatever RRFS history is cached)...")
     panel = build_county_days.build()
     valid_local_date = run_dt.strftime("%Y-%m-%d")  # HRRR's own local-date bucketing may shift this by a day near cycle boundaries
     today = panel[panel["run_id"] == run_dt.strftime("%Y%m%d_%H")].copy()
@@ -523,7 +512,7 @@ def main():
         rows.append({
             "county_fips": row["county_fips"], "score": score,
             "category": labels[category] if category is not None else None,
-            "rrfs_available": row.get("rrfs_available"), "fv3hires_available": row.get("fv3hires_available"),
+            "rrfs_available": row.get("rrfs_available"),
         })
 
     out = pd.DataFrame(rows).sort_values("score", ascending=False, na_position="last")
@@ -531,8 +520,7 @@ def main():
         print(f"\nFire Weather Severity Index for {run_dt:%Y-%m-%d %H}z ({len(out)} counties):")
         print(out.to_string(index=False))
     print(f"\ncategory counts: {out['category'].value_counts(dropna=False).to_dict()}")
-    print(f"rrfs_available: {int(out['rrfs_available'].sum())}/{len(out)}  "
-          f"fv3hires_available: {int(out['fv3hires_available'].sum())}/{len(out)}")
+    print(f"rrfs_available: {int(out['rrfs_available'].sum())}/{len(out)}")
 
     if not args.no_map:
         map_output = args.map_output or (paths.FIRE_WEATHER_INDEX_DIR / "local_render" /

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Capture recent FV3-HIRES (HiResW FV3) cycles from NOMADS into the training data store.
+"""RETIRED - do not run: NOAA no longer serves HiResW FV3, and nothing in the pipeline calls this anymore.
+
+Capture recent FV3-HIRES (HiResW FV3) cycles from NOMADS into the training data store.
 
 No backfill is possible here (see spatial/fv3hires_capture.py's module
 docstring) - NOMADS only serves a short rolling window of recent cycles, so

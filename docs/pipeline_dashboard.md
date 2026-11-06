@@ -20,7 +20,7 @@ Opens on `http://127.0.0.1:8787`, bound to localhost only.
 ## What it shows
 
 - **Data sources** - one row per puller (R2 mirror restore, Synoptic, HRRR,
-  RTMA, RRFS, FV3-HIRES, archive-zip rsync), with complete/pending/failed
+  day-archive restore, RTMA, RRFS, archive-zip rsync), with complete/pending/failed
   counts and the latest captured day/cycle, read straight from each
   puller's own manifest. "Sync" launches that puller's own CLI as a
   background job - it does exactly what running the script yourself would
@@ -32,7 +32,7 @@ Opens on `http://127.0.0.1:8787`, bound to localhost only.
 local disk once (see its own README) - that's a full mirror of the bucket's
 key layout at `<SMF_DATA_ROOT>/r2_pull/data-v2/objects/<date>/<source>/
 <sha256>/<name>`, going back further than most of the live pullers' own
-retention (e.g. RRFS/FV3-HIRES source windows are short-lived upstream).
+retention (e.g. RRFS source windows are short-lived upstream).
 `pipeline/r2_restore.py` is the step that actually makes that data usable:
 it copies anything still missing from that local mirror into the real
 working cache dirs (`cache/hrrr`, `cache/rrfs`, `archive/raw_data`) under
@@ -44,7 +44,8 @@ have less left to actually fetch from the internet afterward.
 
 This only covers `hrrr`, `rrfs`, and `observations` (Synoptic raw_data) -
 the three sources `api/services/archive_store.py` actually archives to R2.
-RTMA and FV3-HIRES are not in that archive at all and stay internet-only.
+RTMA is not in that older archive; it comes from the nightly day-archive bundles (`pipeline/day_restore.py`).
+FV3-HIRES was retired (NOAA no longer serves it) and is no longer a data source.
 - **Models** - one row per entry in `models/model_types.py::KNOWN_MODEL_TYPES`
   plus the detection-confidence model (see below), showing the current
   stable/beta version and performance metric from `models/config.json` and
@@ -87,13 +88,34 @@ a label, and either `script=` (a single Python script with a CLI) or
 `module=` (for a `python -m package.module` style entrypoint, e.g.
 `ensemble_fire_danger.retrain`).
 
-Several model families (spatial v4/v5/hybrid/station-sequence) don't have a
-single-command retrain - each is a multi-step fit -> calibrate -> evaluate
--> register pipeline with no fixed step order decided yet. Those are
-intentionally left out of `TRAIN_TARGETS` rather than guessing; train them
-via their existing per-step scripts as before, and only add a `TrainTarget`
-once a single entrypoint script exists (or `TrainTarget.script` is pointed
-at a wrapper script you've written that sequences the steps).
+### Multi-step families
+
+Families that are a chain of scripts (the station-sequence, hybrid V3, V4,
+V5 and fire-behavior pipelines) use `steps=[TrainStep(...), ...]` instead of
+`script=`. The target still runs as one dashboard job:
+`python -m pipeline.train_steps <model_type>` runs the steps in order and
+stops at the first failure, printing the step number to resume from:
+
+```bash
+python -m pipeline.train_steps fuel_moisture_station_hybrid --list          # show the steps, run nothing
+python -m pipeline.train_steps fuel_moisture_station_hybrid                 # run all
+python -m pipeline.train_steps fuel_moisture_station_hybrid --from-step 3   # resume after a failure
+```
+
+Step args may use `{env:NAME}` (a value you must set in the environment or
+`.env`; checked before any step runs) and `{latest:REL_GLOB}` (the newest file
+matching the glob under `SMF_DATA_ROOT`, resolved just before the step runs -
+used to hand a freshly tuned checkpoint to the evaluate/register steps).
+
+Two things are deliberately not one-click:
+
+- **`fuel_moisture_spatial`**: `spatial/run_ablation.py` calls
+  `train_spatial._gate()`, which reads `reports/sequence_metrics.json`. Nothing
+  in the repo writes that file, so the step can't pass without `--force`, which
+  the runbook forbids for a registrable candidate. Run its steps by hand until
+  that gate is reconciled with `evaluate_station_candidate.py`'s outputs.
+- **V4 local registration**: needs 30+ days of prospective evidence, so the V4
+  target stops at the shadow export.
 
 ## Detection-confidence model (sibling `api/` repo)
 

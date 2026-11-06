@@ -16,9 +16,9 @@ this was designed from) for the full rationale. Short version:
   fire-occurrence data (risk_fusion.labels) is used only in calibrate.py,
   to validate that the score is monotonically associated with real fire
   outcomes and to set the category cutpoints - never as a regression target.
-- Inputs blend three weather sources: HRRR (full history, required
-  backbone), RRFS (real but ~1 month deep, growing), and FV3-HIRES (NOMADS
-  rolling window only, no 2m instantaneous temperature). Availability is
-  tracked explicitly per source (rrfs_available, fv3hires_available) -
-  never assumed.
+- Inputs blend two weather sources: HRRR (full history, required
+  backbone) and RRFS (real but ~1 month deep, growing). Availability is
+  tracked explicitly (rrfs_available) - never assumed. FV3-HIRES was retired
+  (NOAA no longer serves it) and is not blended; fv3hires_available stays as
+  an always-False column for compatibility.
 """

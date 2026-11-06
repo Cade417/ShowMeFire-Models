@@ -32,13 +32,9 @@ def main():
     parser.add_argument("--skip-synoptic", action="store_true", help="Skip Synoptic station backfill")
     parser.add_argument("--skip-rtma", action="store_true", help="Skip RTMA backfill for cached HRRR runs")
     parser.add_argument("--skip-rrfs", action="store_true", help="Skip RRFS cycle backfill")
-    parser.add_argument("--skip-fv3hires", action="store_true", help="Skip FV3-HIRES cycle capture")
     parser.add_argument("--rrfs-days-back", type=int, default=21,
                          help="How many days back to check for missing RRFS cycles (default: 21, clamped to the "
                               "2026-08-12 operational archive start)")
-    parser.add_argument("--fv3hires-days-back", type=int, default=3,
-                         help="How many days back to sweep for FV3-HIRES cycles (default: 3, matching NOMADS' "
-                              "short rolling retention - going further back finds nothing)")
     parser.add_argument("--synoptic-days-back", type=int, default=14,
                          help="How many days back to check for missing Synoptic data "
                               "(default: 14, matches the biweekly retrain cadence)")
@@ -54,10 +50,10 @@ def main():
         report_status()
         return
 
-    # This script's historical scope: synoptic/rtma/rrfs/fv3hires/archives
+    # This script's historical scope: synoptic/rtma/rrfs/archives
     # (not hrrr - that's scripts/acquire_training_data.py's job).
     skip_map = {"synoptic": args.skip_synoptic, "rtma": args.skip_rtma,
-                "rrfs": args.skip_rrfs, "fv3hires": args.skip_fv3hires, "archives": args.skip_archives}
+                "rrfs": args.skip_rrfs, "archives": args.skip_archives}
     keys = [k for k in ordered_keys() if k != "hrrr" and not skip_map.get(k)]
 
     # Each source gets its own historical --*-days-back flag rather than one
@@ -67,7 +63,6 @@ def main():
         "synoptic": args.synoptic_days_back,
         "rtma": None if not args.rtma_full_history else None,  # rtma never takes --days-back (see registry.py)
         "rrfs": args.rrfs_days_back,
-        "fv3hires": args.fv3hires_days_back,
     }
     per_source_limit = {"synoptic": args.synoptic_limit, "rtma": args.rtma_limit, "rrfs": args.rtma_limit}
 
