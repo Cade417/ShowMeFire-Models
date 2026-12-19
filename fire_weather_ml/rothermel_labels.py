@@ -38,7 +38,6 @@ import pandas as pd
 
 M_PER_MIN_TO_CH_PER_H = 60.0 / 20.1168
 FT_PER_M = 3.28084
-MS_TO_FT_PER_MIN = FT_PER_M * 60.0
 WIND_10M_TO_20FT = 0.9  # open-wind reduction from 10m to the 20ft standard height Rothermel's wind term expects
 
 
@@ -103,8 +102,8 @@ def compute_row_label(
         _percent_to_fraction(fm1_pct),
         _percent_to_fraction(fm10_pct),
         _percent_to_fraction(fm100_pct),
+        _percent_to_fraction(fm1_pct),  # dead herbaceous (pyretechnics class order)
         _percent_to_fraction(live_herbaceous_pct),
-        _percent_to_fraction(live_woody_pct),
         _percent_to_fraction(live_woody_pct),
     )
     moisturized = moisturize(fuel_model, moisture)
@@ -112,11 +111,14 @@ def compute_row_label(
     if surface_min["base_spread_rate"] <= 0.0:
         return None
 
-    wind_20ft_ft_min = max(0.0, float(wind_ms)) * MS_TO_FT_PER_MIN * WIND_10M_TO_20FT
+    # pyretechnics takes midflame wind in m/min (it converts to ft internally).
+    wind_20ft_m_min = max(0.0, float(wind_ms)) * 60.0 * WIND_10M_TO_20FT
     bed_depth_ft = float(moisturized["delta"])
     canopy_cover = float(np.clip(canopy_cover_pct / 100.0, 0.0, 1.0))
+    if canopy_cover <= 0.05:
+        canopy_cover = 0.0  # BehavePlus: unsheltered at <=5% cover
     canopy_height_ft = max(0.0, float(canopy_height_m) * FT_PER_M)
-    midflame = calc_midflame_wind_speed(wind_20ft_ft_min, bed_depth_ft, canopy_height_ft, canopy_cover)
+    midflame = calc_midflame_wind_speed(wind_20ft_m_min, bed_depth_ft, canopy_height_ft, canopy_cover)
     slope_fraction = math.tan(math.radians(max(0.0, float(slope_deg))))
 
     behavior = calc_surface_fire_behavior_max(

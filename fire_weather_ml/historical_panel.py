@@ -41,7 +41,10 @@ from fire_weather_ml.panel import build_station_panel
 # see data/static/bundles/fire_behavior_static_2026.4.json's source_manifest.bbox.
 MO_BBOX = (-96.8, -88.1, 34.8, 41.8)
 
-DEFAULT_STATIC_BUNDLE_PATH = REPO_ROOT.parent / "data" / "static" / "bundles" / "fire_behavior_static_2026.4.nc"
+# Inside the data folder (it used to point at <repo parent>/data/..., which does not exist): the newest
+# fire_behavior_static bundle in SMF_DATA_ROOT/static/bundles.
+from core.inputs import newest_static_bundle
+DEFAULT_STATIC_BUNDLE_PATH = newest_static_bundle(paths.STATIC_BUNDLE_DIR) or (paths.STATIC_BUNDLE_DIR / "fire_behavior_static_2026.4.nc")
 DEFAULT_RTMA_CACHE_DIR = paths.CACHE_RTMA_DIR
 
 ALIGNED_WEATHER_COLUMNS = (

@@ -1,0 +1,8 @@
+# Dedicated reader environment: do not replace the API's Zarr v2 dependencies.
+xarray>=2025.6,<2027
+numpy>=2,<3
+zarr>=3,<4
+obstore>=0.12,<1
+google-auth>=2,<3
+requests>=2.32,<3
+netCDF4>=1.7,<2

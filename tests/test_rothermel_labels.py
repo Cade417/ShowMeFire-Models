@@ -180,3 +180,20 @@ class CrossCheckAgainstApiSpreadRateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_labels_use_pyretechnics_wind_units_and_moisture_order():
+    import pytest
+    """Regression: wind was passed in ft/min (~3.3x too high) and live woody moisture
+    sat in the live-herbaceous slot. compute_row_label must now agree with the
+    vectorized port that is parity-tested against pyretechnics."""
+    pytest.importorskip("pyretechnics")
+    from fire_weather_hybrid.behavior import surface_fire
+    from fire_weather_ml.rothermel_labels import compute_row_label, WIND_10M_TO_20FT, M_PER_MIN_TO_CH_PER_H
+    cases = [(102, 6, 7, 8, 40, 90, 6.0, 200, 5, 30, 0, 0), (189, 9, 10, 12, 60, 90, 4.0, 270, 12, 180, 60, 18),
+             (122, 5, 6, 8, 120, 150, 8.0, 90, 0, 0, 0, 0)]
+    for code, fm1, fm10, fm100, herb, woody, wind, wfrom, slope, aspect, cc, ch in cases:
+        label = compute_row_label(code, fm1, fm10, fm100, herb, woody, wind, wfrom, slope, aspect, cc, ch)
+        ref = surface_fire([code], fm1, fm10, fm100, herb, woody, wind*WIND_10M_TO_20FT, wfrom, slope, aspect, cc, ch)
+        assert label.ros_ch_per_h == pytest.approx(ref["ros_m_min"][0]*M_PER_MIN_TO_CH_PER_H, rel=2e-3)
+        assert label.fireline_intensity_kw_per_m == pytest.approx(ref["intensity_kw_m"][0], rel=2e-3)

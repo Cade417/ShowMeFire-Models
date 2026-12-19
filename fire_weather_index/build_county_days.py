@@ -51,11 +51,16 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 COUNTY_REFERENCE_PATH = REPO_ROOT / "risk_fusion" / "county_reference.json"
 
 SOURCES = {
+    # HRRR: the 12z f04-15 training files only (what every historical day has); the server's 09z f05-18 and reference
+    # files restored from bundles must not slip in.
     "hrrr": {"cache_dir": paths.CACHE_HRRR_DIR, "glob": "hrrr_*.nc",
-             "filename_re": re.compile(r"hrrr_(\d{8})_(\d{2})z_f\d{2}-\d{2}\.nc$"),
+             "filename_re": re.compile(r"^hrrr_(\d{8})_(12)z_f04-15\.nc$"),
              "cell_cells": REPO_ROOT / "risk_fusion" / "county_cells.json"},
+    # RRFS: lower-case `rrfs_` files come from this repo's capture on the 13 km `na` grid that county_cells_rrfs.json maps.
+    # Upper-case `RRFS_` files are the server's old map script (a remapped product, possibly another grid), so the
+    # case-sensitive pattern is deliberate - don't "fix" it without checking the grid.
     "rrfs": {"cache_dir": paths.CACHE_RRFS_DIR, "glob": "rrfs_*.nc",
-             "filename_re": re.compile(r"rrfs_(\d{8})_(\d{2})z_f\d{2}-\d{2}\.nc$"),
+             "filename_re": re.compile(r"^rrfs_(\d{8})_(\d{2})z_f\d{2}-\d{2}\.nc$"),
              "cell_cells": PACKAGE_DIR / "county_cells_rrfs.json"},
 }
 

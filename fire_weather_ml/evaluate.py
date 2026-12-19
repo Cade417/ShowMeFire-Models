@@ -95,8 +95,9 @@ def build_report(panel: pd.DataFrame, fire_labels_path: Path | None = None) -> D
         REPO_ROOT = Path(__file__).resolve().parent.parent
         sys.path.insert(0, str(REPO_ROOT))
         import paths
-        candidates = sorted(paths.FIRE_LABELS_DIR.glob("*.csv"))
-        fire_labels_path = candidates[-1] if candidates else None
+        from core.inputs import newest_fire_labels_csv
+        # Not "the alphabetically last CSV": that was user_reports.csv, so the occurrence check read the wrong file.
+        fire_labels_path = newest_fire_labels_csv(paths.FIRE_LABELS_DIR)
 
     if fire_labels_path is None or not Path(fire_labels_path).is_file():
         occurrence_result = {"available": False, "reason": "no fire_labels CSV found under paths.FIRE_LABELS_DIR"}

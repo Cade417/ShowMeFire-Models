@@ -263,7 +263,10 @@ def build(limit: Optional[int] = None, since: Optional[date] = None,
     cell_to_fips = county_cells["cell_to_fips"]
     expected_grid_shape = tuple(county_cells["grid_shape"])
     if run_files is None:
-        run_files = sorted(paths.CACHE_HRRR_DIR.glob("hrrr_*.nc"))
+        # The 12z f04-15 training files only: the panel was built from them (2014-2020), and the server's 09z f05-18 or
+        # reference files now in the cache would otherwise slip in (afternoon leads 3 h off; reference has no precip).
+        from core.hrrr_files import training_files
+        run_files = sorted(training_files(paths.CACHE_HRRR_DIR)[0].values())
         if since is not None:
             run_files = [path for path in run_files
                          if (run_time := _run_date_from_filename(path)) is not None and run_time.date() >= since]

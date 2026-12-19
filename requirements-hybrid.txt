@@ -1,0 +1,8 @@
+# Base requirements.txt and the CUDA PyTorch installation are required first.
+onnx>=1.16
+onnxruntime>=1.18
+pyarrow>=21
+pybind11>=3,<4
+setuptools>=75
+# WeatherNext reader dependencies live in requirements-weathernext.txt.
+# Keep them separate from the API's pinned Zarr-v2 environment.

@@ -122,13 +122,25 @@ def _step_hours(array):
 
 
 def build(max_age_hours=3, progress_every=1, output=None, run_limit=None, resume=True,
-          start_run=None, end_run=None):
+          start_run=None, end_run=None, include_other_runs=False):
     observations = load_observations(paths.ARCHIVE_RAW_DATA_DIR)
     if observations.empty:
         raise RuntimeError(f"No station observations found in {paths.ARCHIVE_RAW_DATA_DIR}")
     rows = []
     run_summaries = []
-    hrrr_paths = sorted(path for path in paths.CACHE_HRRR_DIR.glob("hrrr_*.nc") if HRRR_RE.search(path.name))
+    if include_other_runs:
+        # Every forecast run with a lead range (12z f04-15 AND e.g. the server's 09z f05-18); never reference grids.
+        hrrr_paths = sorted(path for path in paths.CACHE_HRRR_DIR.glob("hrrr_*.nc")
+                            if HRRR_RE.search(path.name) and re.search(r"_f\d{2}-\d{2}\.nc$", path.name))
+    else:
+        # Default: the 12z f04-15 training files only - the kind every historical day has. Restored bundles add 09z
+        # f05-18 files for recent days, and mixing them in silently changed what "a run" means for those days.
+        from core.hrrr_files import training_files
+        chosen, ignored = training_files(paths.CACHE_HRRR_DIR)
+        hrrr_paths = sorted(chosen.values())
+        if ignored:
+            print(f"Using {len(hrrr_paths)} 12z f04-15 HRRR runs; ignoring {len(ignored)} other HRRR file(s) "
+                  f"(use --include-other-runs to add other forecast runs).", flush=True)
     if start_run:
         hrrr_paths = [path for path in hrrr_paths if "".join(HRRR_RE.search(path.name).groups()) >= str(start_run)]
     if end_run:
@@ -336,6 +348,8 @@ def main():
     parser.add_argument("--start-run", help="First initialization as YYYYMMDDHH")
     parser.add_argument("--end-run", help="Last initialization as YYYYMMDDHH")
     parser.add_argument("--no-resume", action="store_true", help="Ignore versioned per-run resume fragments")
+    parser.add_argument("--include-other-runs", action="store_true",
+                        help="Also use HRRR runs other than 12z f04-15 (e.g. the server's 09z f05-18). Default: 12z only")
     parser.add_argument(
         "--progress-every",
         type=int,
@@ -346,7 +360,7 @@ def main():
     if args.progress_every < 1:
         parser.error("--progress-every must be at least 1")
     build(args.max_initial_age_hours, args.progress_every, args.output, args.run_limit, not args.no_resume,
-          args.start_run, args.end_run)
+          args.start_run, args.end_run, include_other_runs=args.include_other_runs)
 
 
 if __name__ == "__main__":

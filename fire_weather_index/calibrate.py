@@ -91,7 +91,11 @@ def check_monotonicity(scored_panel: pd.DataFrame, labeled_counts: pd.DataFrame,
 
 def run(panel_path: Path = None, labels_csv: Path = None, labels_manifest: Path = None) -> Dict:
     panel_path = panel_path or paths.FIRE_WEATHER_INDEX_PANEL
-    labels_csv = labels_csv or (paths.FIRE_LABELS_DIR / "fire_labels.csv")
+    if labels_csv is None:
+        # The export is dated (fire_labels_YYYYMMDD.csv); a fixed fire_labels.csv never existed, so the monotonicity
+        # check was silently "deferred" and overall_pass came out True without it.
+        from core.inputs import newest_fire_labels_csv
+        labels_csv = newest_fire_labels_csv(paths.FIRE_LABELS_DIR) or (paths.FIRE_LABELS_DIR / "fire_labels.csv")
     labels_manifest = labels_manifest or (paths.FIRE_LABELS_DIR / "fire_labels_manifest.json")
 
     panel = pd.read_csv(panel_path, dtype={"county_fips": str})
