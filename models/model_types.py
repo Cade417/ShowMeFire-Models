@@ -20,6 +20,7 @@ KNOWN_MODEL_TYPES = [
     "fire_danger",
     "fuel_moisture_spatial",
     "fire_behavior_static",
+    "ground_cover_static",
     "fire_risk_fusion",
     "fire_weather_ml",
     "fire_weather_index",

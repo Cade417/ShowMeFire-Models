@@ -24,6 +24,7 @@ returned plan, which ends up in the run's evidence file.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -34,6 +35,8 @@ import requests
 import xarray as xr
 
 from . import grib_idx
+
+logger = logging.getLogger(__name__)
 
 CONFIG_PATH = Path(__file__).with_name("member_config.json")
 
@@ -195,7 +198,7 @@ def fetch_resolved(config: dict, item: ResolvedMember, cache_dir: Path, crop: Ca
                 if ds.sizes.get("step") == len(item.leads):
                     return target
         except Exception:
-            pass
+            logger.debug("Existing member file %s unreadable; downloading again", target, exc_info=True)
         target.unlink(missing_ok=True)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_dir.mkdir(parents=True, exist_ok=True)

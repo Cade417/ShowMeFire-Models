@@ -177,6 +177,14 @@ def register_trained_model(model_type, source_path=None, performance=None, bump=
         record["assets"] = asset_records
     if metadata:
         record["metadata"] = metadata
+    # The name that means the same thing on every machine (models/identity.py): family + date + checksum. The per-machine
+    # version counter above stays for the registry's own bookkeeping, but nothing should be published or compared by it.
+    from models import identity as model_identity
+    if asset_records:
+        record["identity"] = model_identity.identity_from_assets(
+            model_type, {role: asset["sha256"] for role, asset in asset_records.items()}, now)
+    elif versioned_path:
+        record["identity"] = model_identity.make_identity(model_type, record["sha256"], now)
 
     entry[channel] = record
     entry.setdefault("history", []).append({**record, "channel": channel, "recorded_at": now})

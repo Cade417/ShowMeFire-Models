@@ -9,6 +9,12 @@ import numpy as np
 import pandas as pd
 
 from ensemble_fire_danger import contract, evaluate, fit, members, model_bundle
+from pipeline import frozen_test
+
+
+def split_of(days, record=None):
+    """build_split with a throwaway record file, so tests never touch the real frozen-test record in the data folder."""
+    return contract.build_split(days, record_path=record or Path(tempfile.mkdtemp()) / "record.json")
 
 
 def synthetic_panel(n_days=70, cells=400, seed=0, tracks=("members", "ensprod")):
@@ -33,22 +39,41 @@ def synthetic_panel(n_days=70, cells=400, seed=0, tracks=("members", "ensprod"))
 
 
 class SplitTests(unittest.TestCase):
-    def test_whole_weeks_and_stable_as_days_are_appended(self):
-        days = [(date(2026, 8, 1) + timedelta(days=i)).isoformat() for i in range(60)]
-        split = contract.build_split(days)
-        by_week = {}
+    def days(self, n, start=date(2026, 8, 3)):
+        return [(start + timedelta(days=i)).isoformat() for i in range(n)]
+
+    def test_whole_blocks_with_gap_days_and_stable_as_days_are_appended(self):
+        days = self.days(84)
+        record = Path(tempfile.mkdtemp()) / "record.json"
+        split = split_of(days, record)
+        self.assertEqual(set(split.values()) - {"train", "test", "purge", "pending"}, set())
+        by_block = {}
         for day, side in split.items():
-            by_week.setdefault(contract.week_key(day), set()).add(side)
-        self.assertTrue(all(len(sides) == 1 for sides in by_week.values()))
+            if side in ("test", "pending"):
+                by_block.setdefault(frozen_test.block_start(date.fromisoformat(day)), set()).add(side)
+        self.assertTrue(all(len(sides) == 1 for sides in by_block.values()))          # a test block is never part test, part train
         self.assertTrue(0 < sum(v == "test" for v in split.values()) < len(days))
-        more = contract.build_split(days + [(date(2026, 8, 1) + timedelta(days=i)).isoformat() for i in range(60, 80)])
-        self.assertTrue(all(more[d] == split[d] for d in days))
+        more = split_of(days + self.days(20, date(2026, 8, 3) + timedelta(days=84)), record)
+        self.assertTrue(all(more[d] == split[d] for d in days if split[d] in ("test", "train") and more[d] != "pending"))
+
+    def test_no_training_day_touches_a_test_day(self):
+        split = split_of(self.days(120))
+        test = {date.fromisoformat(d) for d, s in split.items() if s == "test"}
+        for day, side in split.items():
+            if side == "train":
+                self.assertFalse(any(abs((date.fromisoformat(day) - t).days) <= 2 for t in test), day)
+
+    def test_a_record_refuses_to_change_the_exam(self):
+        record = Path(tempfile.mkdtemp()) / "record.json"
+        split_of(self.days(100), record)
+        with self.assertRaises(frozen_test.FrozenTestError):
+            split_of(self.days(100, date(2026, 8, 3) + timedelta(days=60)), record)      # earlier sealed weeks vanish
 
 
 class FitTests(unittest.TestCase):
     def setUp(self):
         self.panel = synthetic_panel()
-        self.split = contract.build_split(self.panel["day"].unique())
+        self.split = split_of(self.panel["day"].unique())
 
     def test_isotonic_learns_overconfidence_and_is_monotone(self):
         fitted = fit.fit(self.panel, self.split)
@@ -58,10 +83,11 @@ class FitTests(unittest.TestCase):
         self.assertGreater(np.interp(0.8, knots["x"], knots["y"]), 0.25)
 
     def test_identity_when_too_few_events(self):
-        tiny = self.panel[self.panel["day"].isin(sorted(self.panel["day"].unique())[:2])].copy()
+        first_training_days = sorted(d for d, side in self.split.items() if side == "train")[:2]
+        tiny = self.panel[self.panel["day"].isin(first_training_days)].copy()
         tiny["obs_point"] = False
         tiny["obs_nbhd"] = False
-        fitted = fit.fit(tiny, contract.build_split(tiny["day"].unique()))
+        fitted = fit.fit(tiny, split_of(tiny["day"].unique()))
         self.assertEqual(fitted["calibration"]["tracks"]["members"]["point"], {})
         self.assertEqual(fitted["categorical_thresholds"]["tracks"]["members"]["1"], 0.5)
 
@@ -77,7 +103,7 @@ class FitTests(unittest.TestCase):
 class EvaluateTests(unittest.TestCase):
     def test_gates_and_track_comparison(self):
         panel = synthetic_panel()
-        split = contract.build_split(panel["day"].unique())
+        split = split_of(panel["day"].unique())
         fitted = fit.fit(panel, split)
         report = evaluate.evaluate(panel, split, fitted, members.load_config())
         names = {g["name"]: g["status"] for g in report["gates"]}
@@ -88,7 +114,7 @@ class EvaluateTests(unittest.TestCase):
 
     def test_small_data_is_deferred_not_failed(self):
         panel = synthetic_panel(n_days=6)
-        split = contract.build_split(panel["day"].unique())
+        split = split_of(panel["day"].unique())
         report = evaluate.evaluate(panel, split, fit.fit(panel, split), members.load_config())
         statuses = {g["name"]: g["status"] for g in report["gates"]}
         self.assertTrue(any(v == "deferred" for v in statuses.values()))
@@ -98,7 +124,7 @@ class EvaluateTests(unittest.TestCase):
 class BundleTests(unittest.TestCase):
     def test_roundtrip_and_core_checksum_matches_api(self):
         panel = synthetic_panel(n_days=14, tracks=("members",))
-        split = contract.build_split(panel["day"].unique())
+        split = split_of(panel["day"].unique())
         fitted = fit.fit(panel, split)
         with tempfile.TemporaryDirectory() as tmp:
             model_bundle.save(Path(tmp), fitted, evaluation={"ok": True})

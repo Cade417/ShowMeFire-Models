@@ -79,22 +79,32 @@ def rule_categorize():
 
 
 def load_fm_booster(path: Optional[str] = None):
-    """XGBoost fuel-moisture model. For real calibration use the SAME file
-    the server serves as stable fuel_moisture (pass --fm-model or set
-    SMF_ENSEMBLE_FM_MODEL); falls back to this repo's registry stable, then beta."""
+    """XGBoost fuel-moisture model: the SAME one the server runs as stable, so calibration matches production.
+
+    Order: --fm-model / SMF_ENSEMBLE_FM_MODEL, then the release GitHub marks live (downloaded once, cached), then this
+    repo's registry stable. Never this repo's beta: that is an untested local candidate, and calibrating against it
+    used to happen silently whenever the variable was unset."""
     import xgboost as xgb
     from models.versioning import load_active_model_path
 
     path = path or os.getenv("SMF_ENSEMBLE_FM_MODEL")
     if not path:
-        for channel in ("stable", "beta"):
-            try:
-                path = str(load_active_model_path("fuel_moisture", channel=channel))
-                break
-            except FileNotFoundError:
-                continue
+        try:
+            from pipelines import compare_fuel_moisture as live
+            info = live.live_model_info("fuel_moisture", timeout=30)
+            if info:
+                path = str(live.fetch_live(info, None)["path"])          # checksum-verified against live.json when recorded
+                print(f"ensemble calibration uses the live fuel_moisture model: {info['label']}")
+        except Exception as error:  # noqa: BLE001 - no gh / offline: fall through to the local stable
+            print(f"could not get the live fuel_moisture model from GitHub ({error}); trying the local registry stable")
     if not path:
-        raise SystemExit("no fuel_moisture model: pass --fm-model or set SMF_ENSEMBLE_FM_MODEL")
+        try:
+            path = str(load_active_model_path("fuel_moisture", channel="stable"))
+        except FileNotFoundError:
+            pass
+    if not path:
+        raise SystemExit("no live fuel_moisture model found: pass --fm-model, set SMF_ENSEMBLE_FM_MODEL, or mark the live "
+                         "release on GitHub (the local beta is deliberately not used)")
     booster = xgb.Booster()
     booster.load_model(path)
     return booster, path

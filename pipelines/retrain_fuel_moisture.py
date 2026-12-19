@@ -65,6 +65,21 @@ def _run_phase(name, fn, *args, **kwargs):
 
 
 def main():
+    def _warn_about_skipped_days(cutoff: str, days_back: int, horizon_days: int = 400) -> None:
+        """A recent day whose HRRR file is cached but not yet mined is skipped when it is older than the cutoff, which
+        silently leaves a hole in the training table (a run after a long gap used to lose months without a word)."""
+        from core.database import get_unprocessed_snapshots
+        since = (datetime.now(timezone.utc) - timedelta(days=horizon_days)).strftime("%Y-%m-%d")
+        try:
+            skipped = sorted(row["snapshot_date"] for row in get_unprocessed_snapshots(since_date=since) if row["snapshot_date"] < cutoff)
+        except Exception:  # noqa: BLE001 - a warning must never stop a run
+            return
+        if skipped:
+            print(f"\n⚠️  {len(skipped)} downloaded day(s) ({skipped[0]} to {skipped[-1]}) are older than --extract-days-back {days_back} "
+                  f"and will be SKIPPED, so the training data will have a hole there.")
+            print(f"    To include them, re-run with --extract-days-back {(datetime.now(timezone.utc).date() - datetime.fromisoformat(skipped[0]).date()).days + 1} "
+                  f"(or --extract-full-history).\n", flush=True)
+
     parser = argparse.ArgumentParser(description="Biweekly fuel-moisture retrain orchestrator")
     parser.add_argument("--skip-ingest", action="store_true", help="Skip RAWS observation ingest")
     parser.add_argument("--skip-index", action="store_true", help="Skip station->HRRR-grid indexing")
@@ -132,6 +147,7 @@ def main():
             extract_since_date = None
         else:
             extract_since_date = (datetime.now(timezone.utc) - timedelta(days=args.extract_days_back)).strftime("%Y-%m-%d")
+            _warn_about_skipped_days(extract_since_date, args.extract_days_back)
         _run_phase("Phase 4: Extract HRRR weather features", run_miner, since_date=extract_since_date)
     else:
         print("Skipping HRRR extraction (--skip-extract)")

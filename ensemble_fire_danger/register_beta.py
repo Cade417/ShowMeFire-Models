@@ -41,6 +41,15 @@ def _validate_report(candidate_dir: Path, report: Dict) -> Dict:
     return {}
 
 
+def _frozen_test_metadata() -> Dict:
+    from . import contract
+    manifest = contract.read_manifest()
+    days = manifest["days"]
+    return {"id": manifest.get("split_version"), "params": manifest.get("frozen_test_params"), "split_sha256": manifest.get("sha256"),
+            "test_days": sorted(d for d, side in days.items() if side == "test"),
+            "days": {side: sum(1 for v in days.values() if v == side) for side in ("train", "test", "purge", "pending")}}
+
+
 SPEC = ModelRegistrationSpec(
     model_type=MODEL_TYPE,
     asset_filenames=model_bundle.BUNDLE_ASSET_FILENAMES,
@@ -59,6 +68,8 @@ SPEC = ModelRegistrationSpec(
         "advisory_only": True,
         "core_module_sha256": model_bundle.core_module_sha256(),
         "recommended_primary": (report.get("track_comparison") or {}).get("recommended_primary"),
+        # The days this model never trained on (pipeline/frozen_test.py). A later head-to-head can score it on exactly these.
+        "frozen_test": _frozen_test_metadata(),
     },
 )
 

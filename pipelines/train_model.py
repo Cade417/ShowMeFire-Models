@@ -14,6 +14,7 @@ from models.versioning import register_trained_model
 import paths
 from spatial.precipitation import PRECIPITATION_CONTRACT_SHA256, PRECIPITATION_CONTRACT_VERSION
 from pipelines.experiment_log import append_experiment, compare_to_stable
+from pipeline import frozen_test
 
 # Small, deliberately modest grid - this is a rolling-origin search over a
 # ~12k-row dataset, not a large-scale tuning job. Centered on the historical
@@ -77,14 +78,17 @@ def train_fuel_moisture_model(channel="beta", bump="patch", search=True):
     else:
         print("⚠️  No precipitation features found in training data.")
 
-    X = df[features_to_use]
-    y = df['target_fm']
-
-    # 4. Split into Train/Test sets chronologically (avoids leaking rolling-window
-    # features across adjacent timestamps, which a random split would do).
-    split_idx = int(len(df) * 0.8)
-    X_train, X_test = X.iloc[:split_idx], X.iloc[split_idx:]
-    y_train, y_test = y.iloc[:split_idx], y.iloc[split_idx:]
+    # 4. Split by the FROZEN TEST SET (pipeline/frozen_test.py): whole 7-day blocks, one in four, chosen once by rule and never
+    # trained on by any model; the two days either side of each block are left out too. Rolling-window features carry weather
+    # across adjacent timestamps, which is why this is by block and not by random row or day.
+    record = frozen_test.load_or_create("fuel_moisture", df)
+    parts = frozen_test.split(df, record)
+    frozen_test.save(record)
+    print(f"🧊 {frozen_test.summary(parts['info'])}")
+    train_df, test_df = df[parts["train"]], df[parts["test"]]
+    test_extreme = parts["extreme"][parts["test"]]
+    X_train, X_test = train_df[features_to_use], test_df[features_to_use]
+    y_train, y_test = train_df['target_fm'], test_df['target_fm']
 
     # 5. Pick hyperparameters (searched or fixed defaults), then fit on the
     # full chronological training split. The holdout evaluation below is
@@ -107,10 +111,15 @@ def train_fuel_moisture_model(channel="beta", bump="patch", search=True):
     predictions = model.predict(X_test)
     mae = mean_absolute_error(y_test, predictions)
     r2 = r2_score(y_test, predictions)
-    
-    print(f"📈 Model Performance:")
+    mae_typical = mean_absolute_error(y_test[~test_extreme], predictions[~test_extreme])
+    mae_extreme = mean_absolute_error(y_test[test_extreme], predictions[test_extreme]) if test_extreme.any() else None
+    mae_balanced = 0.5 * mae_typical + 0.5 * mae_extreme if mae_extreme is not None else None
+
+    print(f"📈 Model Performance (on the frozen test days):")
     print(f"   - Mean Absolute Error: {mae:.2f}%")
     print(f"   - R-Squared Score: {r2:.2f}")
+    if mae_extreme is not None:
+        print(f"   - Typical weather MAE {mae_typical:.2f}%, extreme weather MAE {mae_extreme:.2f}%, balanced {mae_balanced:.2f}%")
     
     # 7. Save the model artifact to a scratch path, then hand it to the version registry
     scratch_model_path = paths.MODELS_DIR / f'.scratch_fuel_moisture_{datetime.now().strftime("%Y%m%d_%H%M%S")}.json'
@@ -120,7 +129,11 @@ def train_fuel_moisture_model(channel="beta", bump="patch", search=True):
         "mae": round(mae, 3),
         "r2_score": round(r2, 3),
         "training_samples": len(X_train),
-        "test_samples": len(X_test)
+        "test_samples": len(X_test),
+        "test_days": parts["info"]["days"]["test"],
+        "mae_typical": round(mae_typical, 3),
+        **({"mae_extreme": round(mae_extreme, 3), "mae_balanced": round(mae_balanced, 3)} if mae_extreme is not None else {}),
+        "frozen_test_id": parts["info"]["id"],
     }
 
     # Keep the model contract with the artifact. The API promotion gate needs
@@ -140,9 +153,12 @@ def train_fuel_moisture_model(channel="beta", bump="patch", search=True):
         "training_window": {
             "start": df["obs_time"].min().isoformat(),
             "end": df["obs_time"].max().isoformat(),
-            "holdout_start": df["obs_time"].iloc[split_idx].isoformat(),
-            "holdout_end": df["obs_time"].max().isoformat(),
+            "holdout_start": test_df["obs_time"].min().isoformat(),
+            "holdout_end": test_df["obs_time"].max().isoformat(),
         },
+        # Which days this model never trained on. A later head-to-head may score it on these without flattering it.
+        "frozen_test": {"id": parts["info"]["id"], "params": record["params"], "sealed_through": parts["info"]["sealed_through"],
+                        "test_days": parts["test_days"], "days": parts["info"]["days"]},
         "data_match_policy": match_meta.get("data_match_policy", {}),
         "validation_folds": [],
         "class_support": {},
@@ -157,6 +173,13 @@ def train_fuel_moisture_model(channel="beta", bump="patch", search=True):
             "precipitation_contract_version": PRECIPITATION_CONTRACT_VERSION,
             "precipitation_contract_sha256": PRECIPITATION_CONTRACT_SHA256,
         })
+    # What this model was built from: the exact training table (hash), the code commit, the library versions and the
+    # hyperparameters, recorded with the model so the release carries them (core/provenance.py).
+    from core import provenance
+    metadata["provenance"] = provenance.collect(
+        training_table=paths.TRAINING_DATA_DIR / 'final_training_data.csv', rows=int(len(train_df)),
+        first_time=train_df["obs_time"].min(), last_time=train_df["obs_time"].max(),
+        days_used=int(train_df["obs_time"].dt.date.nunique()), params=best_params)
 
     # Compare against whatever is currently `stable` BEFORE registering this
     # run's beta candidate - registration only ever writes to `beta`/`stable`
