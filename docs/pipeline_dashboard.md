@@ -15,9 +15,50 @@ pip install -r requirements.txt -r requirements-dashboard.txt
 python -m dashboard.app
 ```
 
-Opens on `http://127.0.0.1:8787`, bound to localhost only.
+Opens on `http://127.0.0.1:8787`, bound to localhost only. (`SMF_DASHBOARD_PORT` picks another port, so a second copy
+can run beside one that is already open.) The data folder it reads, and its free space, are shown top right.
 
-## What it shows
+## The "Train a model" page (start here)
+
+The dashboard opens on a guided page. Five steps, top to bottom:
+
+1. **Pick a model.** One card per model: what it does in a sentence, its registered version, and how its last
+   test went (passed / failed / no test yet). The filter box and **+ New model** are above the cards.
+2. **Is it ready?** A checklist run before anything starts (`pipeline/guide.py: readiness`): the scripts exist, disk
+   space, settings the chain needs (e.g. `SMF_LFPS_EMAIL`), input files nothing in the chain creates, how old the
+   newest downloaded data is, and whether this model (or another) is already training. Red blocks the Start
+   button; yellow only warns. A yellow data-age warning has a button that runs the no-network restore.
+3. **What do you want to run?** Everything / only re-run the test / retrain skipping data and table building / pick
+   up where the last run failed. (Models that are one script have only "everything".)
+4. **Progress.** A live step list (done / running / failed / not run), elapsed time, Cancel, and the raw log folded away.
+5. **Result.** The scorecard in plain words: passed or failed, how much better than the best simple baseline,
+   which checks failed, how the headline moved since the previous run, and what is registered now.
+
+Nothing on this page publishes or releases anything. A passing run only produces a candidate.
+
+### Your own model, no code (`smf new-model` / **+ New model**)
+
+```
+.\smf new-model grass_fire_risk --label "Grass fire risk" --kind regression --target spread_rate
+```
+
+This creates `custom_models/grass_fire_risk/` (a `config.json`, four small wrapper files and a README) and
+registers it, so it shows up in the dashboard, `smf list`, `smf run` and `smf report` like any other model.
+You supply one table at `<SMF_DATA_ROOT>/custom/grass_fire_risk/dataset.csv`: a column to predict, a `date`
+column, and numeric feature columns. The shared engine (`custom_models/runtime.py`) then:
+
+- **build** - splits by time (the newest 20% of dates are the test set; a date is never split in half) and flags any
+  column that nearly equals the answer;
+- **train** - fits XGBoost on the older rows only;
+- **evaluate** - scores the newer rows against "just guess the average"; the model must beat it by 5%, have enough
+  rows, use a time-ordered split and have no leaking column, or the report fails;
+- **register** - only after a passing report, marks the candidate ready under `custom/<name>/candidate/`. It never
+  touches `models/config.json` and never goes live.
+
+Edit a model's `config.json` for the target column, columns to ignore, test fraction and XGBoost settings; edit its
+wrapper files for anything the engine does not do. Registry entries live in `custom_models/targets.json`.
+
+## What the Overview tab shows
 
 - **Data sources** - one row per puller (R2 mirror restore, Synoptic, HRRR,
   day-archive restore, RTMA, RRFS, archive-zip rsync), with complete/pending/failed
@@ -52,10 +93,16 @@ FV3-HIRES was retired (NOAA no longer serves it) and is no longer a data source.
   a training-run count from `reports/experiments/<model_type>.jsonl`.
   "Train" is only enabled for model types with a single-command retrain
   wired up in `pipeline/registry.py`'s `TRAIN_TARGETS`.
-- **Job log** - every job launched from the dashboard (source sync or
-  training), with its command and tailed stdout/stderr. Job logs persist as
-  plain files under `data/reports/dashboard_jobs/<job_id>.log` and are
-  re-listed from disk if the dashboard restarts.
+  The **Scorecard** column is the model's latest evaluation in the common
+  format (`smf report`, see `smf/report.py`): its verdict, and its headline
+  number beside the best baseline scored on the same rows.
+- **Job log** - every job, whether it was started from the dashboard or from
+  a terminal (`smf run ...`), with its command and tailed stdout/stderr, and
+  a **Cancel job** button that stops the job and everything it started. Jobs
+  live as files under `SMF_DATA_ROOT/reports/jobs/` (`<id>.json`, `.log`,
+  `.exit`; see `pipeline/jobs.py`), so they are still listed, with their true
+  final state, after the dashboard restarts. A second job for the same model
+  or data source is refused while the first is running.
 
 ## CLI equivalents
 

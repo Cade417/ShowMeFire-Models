@@ -2,6 +2,7 @@ const sourcesBody = document.querySelector("#sources-table tbody");
 const modelsBody = document.querySelector("#models-table tbody");
 const jobSelect = document.getElementById("job-select");
 const jobLog = document.getElementById("job-log");
+const jobCancel = document.getElementById("job-cancel");
 
 let selectedJobId = null;
 let knownJobIds = new Set();
@@ -75,8 +76,28 @@ async function refreshSources() {
   }
 }
 
+// One line from a model's scorecard (smf-report-1): its verdict, and its headline number beside the best baseline.
+function scorecardCell(report) {
+  if (!report) return `<span style="color:var(--muted)">no report</span>`;
+  const verdict = report.overall_pass === true ? pill("good", "pass") : report.overall_pass === false ? pill("bad", "fail") : pill("warn", "no verdict");
+  const headline = report.headline;
+  let text = "";
+  if (headline) {
+    text = `${headline.name} ${Number(headline.value).toPrecision(4)}`;
+    if (headline.baseline_value !== null && headline.baseline_value !== undefined) {
+      const better = headline.higher_is_better ? headline.value > headline.baseline_value : headline.value < headline.baseline_value;
+      text += ` vs ${headline.baseline} ${Number(headline.baseline_value).toPrecision(4)} (${better ? "better" : "not better"})`;
+    }
+  }
+  const failed = report.gates.filter((gate) => gate.status === "fail").map((gate) => gate.name);
+  const gates = failed.length ? `failed: ${failed.join(", ")}` : `${report.gates.length} gates`;
+  return `${verdict} <span style="font-size:0.75rem">${text}</span>
+    <div style="color:var(--muted);font-size:0.75rem">${report.generated_at.slice(0, 10)} - ${gates}</div>`;
+}
+
 async function refreshModels() {
-  const models = await fetchJSON("/api/models");
+  const [models, reports] = await Promise.all([fetchJSON("/api/models"), fetchJSON("/api/reports")]);
+  const reportFor = Object.fromEntries(reports.map((report) => [report.model, report]));
   modelsBody.innerHTML = "";
   for (const model of models) {
     const row = document.createElement("tr");
@@ -87,6 +108,7 @@ async function refreshModels() {
       <td>${stable}</td>
       <td>${beta}</td>
       <td>${model.history_count}</td>
+      <td>${scorecardCell(reportFor[model.model_type])}</td>
       <td></td>`;
     const actionCell = row.querySelector("td:last-child");
     const button = document.createElement("button");
@@ -101,7 +123,9 @@ async function refreshModels() {
 
 function formatMetrics(performance) {
   if (!performance || Object.keys(performance).length === 0) return "-";
-  return Object.entries(performance).slice(0, 2).map(([k, v]) => `${k}=${v}`).join(", ");
+  // Scalars only: a nested value (a list of gates) used to print as "[object Object]".
+  const scalars = Object.entries(performance).filter(([, v]) => v === null || typeof v !== "object");
+  return scalars.length ? scalars.slice(0, 2).map(([k, v]) => `${k}=${v}`).join(", ") : "-";
 }
 
 async function refreshJobs() {
@@ -120,6 +144,7 @@ async function refreshJobs() {
   } else if (jobsList.length > 0) {
     selectJob(jobsList[0].id);
   }
+  return jobsList;
 }
 
 function selectJob(jobId) {
@@ -132,14 +157,52 @@ async function refreshJobLog() {
   if (!selectedJobId) return;
   const job = await fetchJSON(`/api/jobs/${selectedJobId}`);
   jobLog.textContent = `$ ${job.command.join(" ")}\n\n${job.log}`;
+  const full = document.getElementById("job-full");
+  full.href = `/api/jobs/${job.id}/log`;
+  full.hidden = false;
+  jobCancel.disabled = job.status !== "running";
 }
+
+jobCancel.addEventListener("click", async () => {
+  if (!selectedJobId || !confirm("Stop this job and everything it started?")) return;
+  jobCancel.disabled = true;
+  try {
+    await fetchJSON(`/api/jobs/${selectedJobId}/cancel`, { method: "POST" });
+    await refreshJobs();
+    await refreshJobLog();
+  } catch (error) {
+    alert(`Could not cancel: ${error.message}`);
+  }
+});
 
 jobSelect.addEventListener("change", () => selectJob(jobSelect.value));
 
-async function tick() {
-  await Promise.all([refreshSources(), refreshModels(), refreshJobs()]);
-  if (selectedJobId) await refreshJobLog();
+// Jobs + the selected log refresh every tick (4s); the source/model tables read every manifest and
+// registry on the server, so they refresh about every 32s - and immediately when a job finishes.
+// A tick never starts while the previous one is still running (slow responses used to stack up).
+let tickRunning = false;
+let tickCount = 0;
+let lastRunningJobs = 0;
+
+async function tick(full) {
+  if (tickRunning) return;
+  tickRunning = true;
+  try {
+    const jobs = await refreshJobs();
+    const runningJobs = jobs.filter((job) => job.status === "running").length;
+    const jobFinished = runningJobs < lastRunningJobs;
+    lastRunningJobs = runningJobs;
+    if (full || jobFinished) await Promise.all([refreshSources(), refreshModels()]);
+    if (selectedJobId) await refreshJobLog();
+  } catch (error) {
+    console.error("dashboard refresh failed:", error);
+  } finally {
+    tickRunning = false;
+  }
 }
 
-tick();
-setInterval(tick, 4000);
+tick(true);
+setInterval(() => {
+  tickCount += 1;
+  tick(tickCount % 8 === 0);
+}, 4000);

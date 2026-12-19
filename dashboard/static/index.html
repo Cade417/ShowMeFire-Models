@@ -2,18 +2,91 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ShowMeFire model-training dashboard</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <header>
-  <h1>ShowMeFire model-training</h1>
-  <p class="subtitle">Local pipeline + model status - nothing here leaves this machine.</p>
+  <div class="head-row">
+    <div>
+      <h1>ShowMeFire model-training</h1>
+      <p class="subtitle">Everything here runs on this computer - nothing leaves it.</p>
+    </div>
+    <div id="data-folder" class="data-folder" title="Training reads its data from this folder"></div>
+  </div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="train" class="on">Train a model</button>
+    <button data-tab="health">Data health</button>
+    <button data-tab="overview">Overview &amp; data</button>
+  </nav>
 </header>
 
 <main>
+<div id="tab-train">
+  <section id="picker">
+    <div class="picker-head">
+      <h2>1. Pick a model</h2>
+      <div class="picker-tools">
+        <input id="model-filter" type="search" placeholder="Filter models..." aria-label="Filter models">
+        <button id="new-model-btn" class="primary">+ New model</button>
+      </div>
+    </div>
+    <p class="help">Each card says what the model does and how its last test went. Click one to see whether it is ready to train.</p>
+    <div id="cards" class="cards"></div>
+  </section>
+
+  <section id="wizard" hidden>
+    <div class="wizard-head">
+      <h2 id="w-title"></h2>
+      <button id="w-close" class="link" aria-label="Close">&times; Close</button>
+    </div>
+    <p id="w-summary" class="lead"></p>
+    <div id="w-stages" class="stages"></div>
+    <p id="w-note" class="help"></p>
+
+    <h3>2. Is it ready?</h3>
+    <div id="w-verdict" class="banner"></div>
+    <ul id="w-checks" class="checks"></ul>
+    <button id="w-recheck" class="link">Check again</button>
+
+    <h3>3. What do you want to run?</h3>
+    <div id="w-options" class="options"></div>
+    <div class="start-row">
+      <button id="w-start" class="primary big">Start training</button>
+      <span id="w-start-help" class="help"></span>
+    </div>
+
+    <h3>4. Progress</h3>
+    <div id="w-progress" class="progress-box"><p class="help">Nothing is running for this model.</p></div>
+
+    <h3>5. Result</h3>
+    <div id="w-result"></div>
+  </section>
+</div>
+
+<div id="tab-health" hidden>
+  <section>
+    <div class="picker-head">
+      <h2>Is my data up to date?</h2>
+      <div class="picker-tools"><span id="h-scanned" class="muted"></span><button id="h-refresh" class="primary">Scan again</button></div>
+    </div>
+    <p class="help">Judged from the files actually in your data folder, not from each downloader's own record (those lag behind). Each square below is one day of the last 30: green = data for that day, dark = nothing.</p>
+    <div id="h-summary" class="banner"></div>
+    <div id="h-waiting"></div>
+    <div id="h-datasets" class="health-grid"></div>
+  </section>
+  <section>
+    <h2>Cloudflare storage</h2>
+    <p class="help">Compares Cloudflare with what is safely on your drives, and shows how much could be freed. Freeing it happens in the Data Manager, where every deletion is previewed and confirmed.</p>
+    <div id="h-cloudflare" class="progress-box"><p class="help">Checking...</p></div>
+  </section>
+</div>
+
+<div id="tab-overview" hidden>
   <section id="sources-section">
     <h2>Data sources</h2>
+    <p class="help">Where the training data comes from and how fresh it is. <b>Sync</b> runs that source's own downloader as a background job.</p>
     <table id="sources-table">
       <thead><tr><th>Source</th><th>Status</th><th>Complete</th><th>Pending</th><th>Failed</th><th>Latest</th><th></th></tr></thead>
       <tbody></tbody>
@@ -23,7 +96,7 @@
   <section id="models-section">
     <h2>Models</h2>
     <table id="models-table">
-      <thead><tr><th>Model</th><th>Stable</th><th>Beta</th><th>History</th><th></th></tr></thead>
+      <thead><tr><th>Model</th><th>Stable</th><th>Beta</th><th>History</th><th>Scorecard</th><th></th></tr></thead>
       <tbody></tbody>
     </table>
   </section>
@@ -31,10 +104,38 @@
   <section id="jobs-section">
     <h2>Job log</h2>
     <select id="job-select"></select>
+    <button id="job-cancel" disabled>Cancel job</button>
+    <a id="job-full" class="linkbtn" href="#" target="_blank" rel="noopener" hidden>Open the full log</a>
     <pre id="job-log">Select a job to view its output.</pre>
   </section>
+</div>
 </main>
 
+<dialog id="new-model-dialog">
+  <form method="dialog" id="new-model-form">
+    <h2>New model</h2>
+    <p class="help">Bring your own table and this makes a full train &rarr; test &rarr; scorecard pipeline for it. No code needed.</p>
+    <label>Short name <input name="name" required pattern="[a-z][a-z0-9_]{2,40}" placeholder="grass_fire_risk"><small>Lowercase letters, digits and underscores.</small></label>
+    <label>Display name <input name="label" placeholder="Grass fire risk"></label>
+    <label>What does it predict?
+      <select name="kind">
+        <option value="regression">A number (for example fuel moisture %)</option>
+        <option value="classification">Yes or no (the column holds 0 or 1)</option>
+      </select>
+    </label>
+    <label>Column to predict <input name="target" value="target" required></label>
+    <label>Date column <input name="date_column" value="date"><small>Oldest rows train the model, newest rows test it. Leave empty only if your table has no dates.</small></label>
+    <label>Notes (optional) <input name="description" placeholder="What is this for?"></label>
+    <p id="new-model-error" class="error" hidden></p>
+    <div class="dialog-buttons">
+      <button type="button" id="new-model-cancel">Cancel</button>
+      <button type="submit" class="primary">Create</button>
+    </div>
+  </form>
+</dialog>
+
 <script src="/static/app.js"></script>
+<script src="/static/guide.js"></script>
+<script src="/static/health.js"></script>
 </body>
 </html>
