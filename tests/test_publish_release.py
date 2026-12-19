@@ -106,5 +106,91 @@ class PublishTests(unittest.TestCase):
                 publish_release.publish("fuel_moisture", repo=None)
 
 
+class FakeGh:
+    """Pretends to be `gh`: knows which tags exist and what bytes each published asset holds."""
+
+    def __init__(self, releases):
+        self.releases, self.calls = releases, []           # {tag: {filename: bytes}}
+
+    def __call__(self, command, **kwargs):
+        from types import SimpleNamespace
+        self.calls.append(command)
+        verb, tag = command[2], command[3]
+        if verb == "view":
+            return SimpleNamespace(returncode=0 if tag in self.releases else 1)
+        if verb == "download":
+            directory, pattern = Path(command[command.index("--dir") + 1]), command[command.index("--pattern") + 1]
+            data = self.releases.get(tag, {}).get(pattern)
+            if data is None:
+                return SimpleNamespace(returncode=1, stdout="", stderr="no asset")
+            (directory / pattern).write_bytes(data)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def uploads(self):
+        return [c for c in self.calls if c[2] in ("upload", "create")]
+
+
+class NeverOverwriteAnotherModelTests(unittest.TestCase):
+    """Version counters are per machine, so a tag can already belong to a different model - even the live one
+    (this PC restarted at beta.1 while the live release is beta.6). Publishing must refuse rather than --clobber it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.model = Path(self.tmp.name) / "fuel_moisture_0.0.1-beta.6.json"
+        self.model.write_bytes(b"NEW MODEL BYTES")
+        beta = {"version": "0.0.1-beta.6", "performance": {"mae": 2.4}, "metadata": {}}
+        for patcher in (patch.object(publish_release, "get_model_entry", return_value={"beta": beta}),
+                        patch.object(publish_release, "load_active_model_path", return_value=self.model)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_new_tag_is_created_as_a_prerelease(self):
+        gh = FakeGh({})
+        publish_release.publish("fuel_moisture", repo="o/r", run=gh)
+        create = gh.uploads()[0]
+        self.assertEqual(create[2], "create")
+        self.assertIn("--prerelease", create)
+        self.assertIn(str(self.model), create)
+
+    def test_a_model_with_an_identity_is_tagged_by_it_and_the_release_says_so(self):
+        beta = {"version": "0.0.1-beta.2", "identity": "fuel_moisture@2026.11.18-7dd24676", "performance": {}, "metadata": {}}
+        with patch.object(publish_release, "get_model_entry", return_value={"beta": beta}):
+            gh = FakeGh({})
+            publish_release.publish("fuel_moisture", repo="o/r", run=gh)
+        create = gh.uploads()[0]
+        self.assertEqual(create[3], "fuel_moisture-2026.11.18-7dd24676")                  # not fuel_moisture-v0.0.1-beta.2
+        self.assertEqual(create[create.index("--title") + 1], "fuel_moisture@2026.11.18-7dd24676")
+
+    def test_two_different_models_can_never_share_an_identity_tag(self):
+        from models import identity as ident
+        tags = {ident.to_tag(ident.make_identity("fuel_moisture", sha * 64, "2026-11-18")) for sha in "abcdef"}
+        self.assertEqual(len(tags), 6)
+
+    def test_a_tag_holding_a_different_model_is_refused_and_nothing_is_uploaded(self):
+        gh = FakeGh({"fuel_moisture-v0.0.1-beta.6": {self.model.name: b"THE LIVE MODEL - DO NOT TOUCH"}})
+        with self.assertRaises(SystemExit) as context:
+            publish_release.publish("fuel_moisture", repo="o/r", run=gh)
+        self.assertIn("Refusing to publish", str(context.exception))
+        self.assertIn("DIFFERENT file", str(context.exception))
+        self.assertEqual(gh.uploads(), [])
+
+    def test_a_tag_missing_the_model_file_is_refused(self):
+        gh = FakeGh({"fuel_moisture-v0.0.1-beta.6": {"something_else.json": b"x"}})
+        with self.assertRaises(SystemExit):
+            publish_release.publish("fuel_moisture", repo="o/r", run=gh)
+        self.assertEqual(gh.uploads(), [])
+
+    def test_republishing_the_identical_model_refreshes_only_the_metadata(self):
+        gh = FakeGh({"fuel_moisture-v0.0.1-beta.6": {self.model.name: b"NEW MODEL BYTES"}})
+        publish_release.publish("fuel_moisture", repo="o/r", run=gh)
+        upload = gh.uploads()[0]
+        self.assertEqual(upload[2], "upload")
+        self.assertIn("--clobber", upload)
+        self.assertNotIn(str(self.model), upload)                       # the model file is never re-uploaded
+        self.assertTrue(any(arg.endswith("metadata.json") for arg in upload))
+
+
 if __name__ == "__main__":
     unittest.main()

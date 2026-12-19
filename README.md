@@ -1,5 +1,7 @@
 # ShowMeFire-Models
 
+**Start with [docs/README.md](docs/README.md): one command, `.\smf`, runs everything here.**
+
 Standalone training environment for the Show Me Fire fuel-moisture / fire-danger models, split out of the main `Show Me Fire/api` repo so training can run on a different machine (e.g. a desktop with more storage and a GPU) without needing the server's disk or touching what's live.
 
 For the complete RTMA/HRRR spatial workflow—including static data acquisition,

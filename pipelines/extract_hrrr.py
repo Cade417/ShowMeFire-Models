@@ -16,6 +16,7 @@ from spatial.precipitation import decode_forecast_precipitation
 logger = logging.getLogger(__name__)
 
 HRRR_DIR = paths.CACHE_HRRR_DIR
+from core.hrrr_files import training_file_for
 
 
 def open_hrrr_dataset(nc_path):
@@ -108,13 +109,14 @@ def run_miner(since_date=None):
         logger.info(f"ROW: {dict(row)}")
         clean_date = row['snapshot_date'].replace('-', '')
         logger.info(f"Looking for files with: {clean_date}")
-        matching_files = list(HRRR_DIR.glob(f"*{clean_date}*.nc"))
-        logger.info(f"Found files: {[str(f) for f in matching_files]}")
-        if not matching_files:
-            logger.warning(f"No HRRR file found for {row['snapshot_date']} (id={row['id']})")
+        # The 12z f04-15 file only. A day can also have a 09z f05-18 or reference file in the cache; taking
+        # "the first match" used to pick one of those (they sort earlier), silently mixing two kinds of HRRR into the history.
+        nc_path = training_file_for(HRRR_DIR, clean_date)
+        logger.info(f"Training file for {clean_date}: {nc_path}")
+        if nc_path is None:
+            logger.warning(f"No 12z f04-15 HRRR file found for {row['snapshot_date']} (id={row['id']})")
             continue
 
-        nc_path = matching_files[0]
         logger.info(f"Using HRRR file: {nc_path}")
 
         if not nc_path.exists():

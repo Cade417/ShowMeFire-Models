@@ -9,6 +9,10 @@ Usage:
     python -m pipeline.train_steps <model_type>
     python -m pipeline.train_steps <model_type> --list       # print the steps, run nothing
     python -m pipeline.train_steps <model_type> --from-step 3  # resume after fixing a failure (1-based)
+    python -m pipeline.train_steps <model_type> --stage evaluate     # only the steps of one stage
+    python -m pipeline.train_steps <model_type> --from-stage train   # from the first step of a stage to the end
+
+Stages (pipeline/registry.py STAGES): data, build, train, evaluate, register.
 """
 from __future__ import annotations
 
@@ -23,7 +27,7 @@ from typing import List
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import paths
-from pipeline.registry import TRAIN_TARGETS_BY_TYPE
+from pipeline.registry import STAGES, TRAIN_TARGETS_BY_TYPE
 
 # Step args may hold two kinds of placeholder:
 #   {env:NAME}          a value the user must supply (resolved - and checked - before ANY step runs)
@@ -55,7 +59,8 @@ def resolve_args(args: List[str]) -> List[str]:
     return [_PLACEHOLDER.sub(substitute, arg) for arg in args]
 
 
-def run_steps(model_type: str, *, from_step: int = 1, list_only: bool = False) -> int:
+def run_steps(model_type: str, *, from_step: int = 1, list_only: bool = False,
+              stage: str = "", from_stage: str = "", skip_gate: bool = False) -> int:
     target = TRAIN_TARGETS_BY_TYPE.get(model_type)
     if target is None or not target.steps:
         print(f"{model_type!r} has no multi-step training chain registered "
@@ -69,18 +74,34 @@ def run_steps(model_type: str, *, from_step: int = 1, list_only: bool = False) -
     total = len(target.steps)
     print(f"=== {target.label}: {total} step(s) ===")
     for index, step in enumerate(target.steps, start=1):
-        print(f"  {index}. {step.label}: {' '.join(step.build_command()[1:])}")
+        print(f"  {index}. {step.label} [{step.stage}]: {' '.join(step.build_command()[1:])}")
     if list_only:
         return 0
 
-    needed = missing_env([arg for step in target.steps[from_step - 1:] for arg in step.args])
+    wanted = stage or from_stage
+    if wanted:
+        has = [index for index, step in enumerate(target.steps, start=1) if step.stage == wanted]
+        if wanted not in STAGES or not has:
+            print(f"\n{target.label} has no {wanted!r} stage (its stages: "
+                  f"{', '.join(dict.fromkeys(step.stage for step in target.steps))}).")
+            return 2
+        if from_stage:
+            from_step = has[0]
+    selected = [index for index, step in enumerate(target.steps, start=1)
+                if index >= from_step and (not stage or step.stage == stage)]
+
+    needed = missing_env([arg for index in selected for arg in target.steps[index - 1].args])
     if needed:
         print(f"\nCannot run {target.label}: set {', '.join(needed)} (environment or {paths.REPO_ROOT / '.env'}) first.")
         return 2
 
+    from pipeline import gate
+    if not gate.enforce(model_type, {target.steps[index - 1].stage for index in selected}, skip=skip_gate):
+        return 2
+
     env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     for index, step in enumerate(target.steps, start=1):
-        if index < from_step:
+        if index not in selected:
             continue
         print(f"\n=== [{index}/{total}] {step.label} ===", flush=True)
         try:
@@ -98,7 +119,7 @@ def run_steps(model_type: str, *, from_step: int = 1, list_only: bool = False) -
                   f"stopping. Fix it, then resume with: python -m pipeline.train_steps {model_type} --from-step {index}")
             return code
         print(f"[{index}/{total}] {step.label}: ok ({elapsed:.0f}s)", flush=True)
-    print(f"\n=== {target.label}: all steps complete ===")
+    print(f"\n=== {target.label}: " + (f"{stage} stage complete ===" if stage else "all steps complete ==="))
     return 0
 
 
@@ -107,8 +128,13 @@ def main() -> int:
     parser.add_argument("model_type")
     parser.add_argument("--from-step", type=int, default=1, help="Resume at this 1-based step number")
     parser.add_argument("--list", action="store_true", dest="list_only", help="Print the steps and exit")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--stage", choices=STAGES, default="", help="Run only the steps of this stage")
+    group.add_argument("--from-stage", choices=STAGES, default="", help="Run from the first step of this stage to the end")
+    parser.add_argument("--skip-gate", action="store_true", help="Train even if the data gate finds the needed data missing or stale")
     args = parser.parse_args()
-    return run_steps(args.model_type, from_step=args.from_step, list_only=args.list_only)
+    return run_steps(args.model_type, from_step=args.from_step, list_only=args.list_only,
+                     stage=args.stage, from_stage=args.from_stage, skip_gate=args.skip_gate)
 
 
 if __name__ == "__main__":

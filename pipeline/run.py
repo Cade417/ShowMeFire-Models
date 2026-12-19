@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from pipeline.jobs import JobManager
+from pipeline.jobs import JobBusy, JobManager
 from pipeline.registry import DATA_SOURCES, DATA_SOURCES_BY_KEY, INDEPENDENT_STEPS, SEQUENCED_STEPS
 from pipeline.status import all_source_status
 from scripts import check_environment
@@ -56,7 +56,13 @@ def run_sync(selected_keys, *, dry_run=False, start=None, end=None, days_back=No
                                         limit=limit, workers=workers, force=force)
         print(f"\n=== {source.label} ===")
         print("   $", " ".join(command))
-        job = manager.start(source.label, command, source.script.parent.parent)
+        try:
+            job = manager.start(source.label, command, source.script.parent.parent, kind="data", target=key,
+                                lock_group=f"data:{key}")
+        except JobBusy as busy:
+            outcomes[key] = f"skipped (already running: job {busy.job.id})"
+            print(f"   {outcomes[key]}")
+            continue
         manager.wait(job)
         outcomes[key] = "dry-run" if dry_run else ("ok" if job.status == "ok" else f"failed (exit {job.returncode})")
 
@@ -67,7 +73,7 @@ def run_sync(selected_keys, *, dry_run=False, start=None, end=None, days_back=No
 
 
 def report_status():
-    print("=== Data freshness ===")
+    print("=== Downloader records (each downloader's own tracking file; can lag the real files) ===")
     for status in all_source_status():
         if not status["available"]:
             print(f"   {status['label']}: not available ({status['note']})")

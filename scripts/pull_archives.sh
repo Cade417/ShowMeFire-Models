@@ -103,6 +103,19 @@ ZIPS_DIR="$DATA_ROOT/archive_zips"
 mkdir -p "$ZIPS_DIR"
 
 echo "Pulling ${SSH_TARGET}:${REMOTE_ARCHIVE_DIR} -> ${ZIPS_DIR}/"
+RSYNC_FILTERS=()
+RSYNC_MODE=(--partial)
+RSYNC_REMOTE_SHELL="$RSYNC_SSH"
+if [ -n "${SMF_ARCHIVE_ZIPS:-}" ]; then
+  read -r -a ZIP_NAMES <<< "$SMF_ARCHIVE_ZIPS"
+  for name in "${ZIP_NAMES[@]}"; do
+    [[ "$name" =~ ^[0-9]{8}\.zip$ ]] || exit 2
+    RSYNC_FILTERS+=(--include="/$name")
+  done
+  RSYNC_FILTERS+=(--exclude='*')
+  RSYNC_MODE=(--partial-dir=.rsync-partial --info=progress2)
+  RSYNC_REMOTE_SHELL="$RSYNC_SSH -o BatchMode=yes"
+fi
 # Destination given as "." from inside ZIPS_DIR, not an absolute path:
 # Cygwin rsync and MSYS bash don't share a mount table, so an absolute
 # MSYS-form path (e.g. /d/foo) as the LOCAL destination fails to resolve
@@ -111,11 +124,15 @@ echo "Pulling ${SSH_TARGET}:${REMOTE_ARCHIVE_DIR} -> ${ZIPS_DIR}/"
 # bypassing path-translation entirely. No-op cd on Linux/macOS.
 (
   cd "$ZIPS_DIR"
-  rsync -av --partial --delay-updates --progress \
-    -e "$RSYNC_SSH" \
+  rsync -av --delay-updates --progress "${RSYNC_MODE[@]}" "${RSYNC_FILTERS[@]}" \
+    -e "$RSYNC_REMOTE_SHELL" \
     "${SSH_TARGET}:${REMOTE_ARCHIVE_DIR}" \
     .
 )
+
+if [ "${SMF_ARCHIVE_TRANSFER_ONLY:-}" = 1 ]; then
+  exit 0
+fi
 
 echo ""
 echo "Unpacking..."

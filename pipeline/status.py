@@ -20,13 +20,27 @@ from pipelines.experiment_log import read_experiments
 from pipeline.registry import DATA_SOURCES, TRAIN_TARGETS_BY_TYPE, detection_confidence_target
 
 
+_JSON_CACHE: Dict[Path, tuple] = {}
+
+
 def _load_json(path: Path) -> Optional[dict]:
-    if not path.exists():
-        return None
+    """Parsed manifest, re-read only when the file's mtime/size changes - the dashboard polls this
+    every few seconds and the RTMA manifest alone can be tens of MB."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        stat = path.stat()
+    except OSError:
+        _JSON_CACHE.pop(path, None)
+        return None
+    signature = (stat.st_mtime_ns, stat.st_size)
+    cached = _JSON_CACHE.get(path)
+    if cached and cached[0] == signature:
+        return cached[1]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
+    _JSON_CACHE[path] = (signature, data)
+    return data
 
 
 def source_status(source) -> Dict:
@@ -54,7 +68,8 @@ def source_status(source) -> Dict:
     records = data.get(source.manifest_key, {}) or {}
     complete = [k for k, rec in records.items() if rec.get("status") == "complete"]
     failed = [k for k, rec in records.items() if rec.get("status") == "failed"]
-    pending = [k for k in records if k not in complete and k not in failed]
+    # One pass by status (the old `k not in complete` list lookups were quadratic in the record count).
+    pending = [k for k, rec in records.items() if rec.get("status") not in ("complete", "failed")]
     return {
         "key": source.key, "label": source.label, "available": source.available(),
         "complete": len(complete), "pending": len(pending), "failed": len(failed),
@@ -83,7 +98,9 @@ def model_status(model_type: str) -> Dict:
 
 def all_model_status() -> list:
     statuses = [model_status(model_type) for model_type in KNOWN_MODEL_TYPES]
-    for extra in ("detection_dataset", "detection_confidence_v2"):
+    # Every registered train target is listed, whether or not the model registry knows its type (the seven-day
+    # outlook and fire_escape never register a beta; a hard-coded list of extras here once hid the outlook).
+    for extra in TRAIN_TARGETS_BY_TYPE:
         if not any(s["model_type"] == extra for s in statuses):
             statuses.append(model_status(extra))
     detection = detection_confidence_target()

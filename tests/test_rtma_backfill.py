@@ -25,10 +25,13 @@ class RTMABackfillTests(unittest.TestCase):
     def test_discovery_deduplicates_runs_and_ignores_malformed_files(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
-            for name in ("hrrr_20260712_12z_f04-15.nc", "hrrr_20260712_12z_other.nc", "hrrr_20260712_06z_f04-15.nc", "bad.nc"):
+            for name in ("hrrr_20260712_12z_f04-15.nc", "hrrr_20260712_12z_f05-18.nc", "hrrr_20260712_12z_reference.nc",
+                         "hrrr_20260712_06z_f04-15.nc", "bad.nc"):
                 (root / name).touch()
             runs = backfill.discover_hrrr_runs(root)
+            # Only forecast files with a lead range count; a `_reference` grid (no leads, no precipitation) is ignored.
             self.assertEqual(len(runs), 2); self.assertEqual(sorted(len(files) for files in runs.values()), [1, 2])
+            self.assertFalse(any(path.name.endswith("_reference.nc") for files in runs.values() for path in files))
 
     def test_dry_run_performs_no_fetch_or_manifest_write(self):
         with tempfile.TemporaryDirectory() as root:

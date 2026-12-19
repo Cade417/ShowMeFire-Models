@@ -59,6 +59,13 @@ class DayRestoreTests(unittest.TestCase):
         self.assertEqual((self.data_root / "cache/ensemble/runs/member_a.nc").read_bytes(), b"ens")
         self.assertTrue((self.data_root / "archive/raw_data/raw_data_20261011.json").exists())
 
+    def test_server_upper_case_rrfs_folder_is_restored_not_silently_skipped(self):
+        # The server archives RRFS as cache/RRFS/...; a case-sensitive prefix check used to drop every such member.
+        _write_day(self.source, "2026-10-11", {"rrfs": {"cache/RRFS/RRFS_20261011_12z_f04-15.nc": b"rrfs"}})
+        totals = self._restore()
+        self.assertEqual(totals["copied"], 1)
+        self.assertEqual(totals["skipped_unlisted"], 0)
+
     def test_skips_derived_and_members_outside_allowed_prefixes(self):
         _write_day(self.source, "2026-10-11", {
             "derived": {"gis/forecast_peak/archive/2026-10-11.tif": b"tif"},

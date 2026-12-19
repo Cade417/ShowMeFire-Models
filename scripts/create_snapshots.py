@@ -13,6 +13,7 @@ from datetime import datetime
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import paths
+from core.hrrr_files import training_files
 
 DB_PATH = paths.DB_PATH
 
@@ -50,13 +51,16 @@ def create_snapshots_from_hrrr():
     hrrr_dir = paths.CACHE_HRRR_DIR
     if not hrrr_dir.exists():
         print("❌ HRRR cache directory not found")
+        conn.close()
         return
 
-    new_snapshots = []
-    for nc_file in hrrr_dir.glob("*.nc"):
-        date_str = get_date_from_filename(nc_file.name)
-        if date_str and date_str not in existing_dates:
-            new_snapshots.append((date_str, nc_file.name))
+    # One snapshot per DATE, and always the same kind of file (12z f04-15). A day can also have the server's 09z f05-18
+    # file or a reference grid in the cache; making a snapshot per FILE used to crash on the table's one-per-date rule.
+    chosen, ignored = training_files(hrrr_dir)
+    if ignored:
+        print(f"ℹ️  Ignoring {len(ignored)} HRRR file(s) that are not the 12z f04-15 training files "
+              f"(other runs / lead ranges / reference grids), e.g. {ignored[0]}")
+    new_snapshots = [(date_str, path.name) for date_str, path in sorted(chosen.items()) if date_str not in existing_dates]
 
     if not new_snapshots:
         print("✅ No new HRRR files found to create snapshots for")

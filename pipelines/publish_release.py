@@ -23,7 +23,55 @@ from models.model_types import KNOWN_MODEL_TYPES
 import paths
 
 
-def publish(model_type, version=None, repo=None):
+def _sha256(path):
+    import hashlib
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(8 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def head_to_head_evidence(model_type, artifact_sha256):
+    """The saved head-to-head report for THIS artifact (matched by checksum), trimmed to what a reader needs; else None.
+    A report written for a different candidate is never attached - it would claim evidence the model does not have."""
+    path = paths.REPORTS_DIR / f"{model_type}_head_to_head.json"
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError, AttributeError):       # evidence is optional: never stop a publish over it
+        return None
+    if not isinstance(report, dict):
+        return None
+    if not artifact_sha256 or (report.get("candidate") or {}).get("sha256") != artifact_sha256:
+        return None
+    return {"head_to_head": {key: report.get(key) for key in (
+        "generated_at", "overall_pass", "failed_gates", "scores", "plain_summary", "row_count", "holdout", "live_model", "gates")}}
+
+
+def published_asset_problems(tag, repo, asset_paths, run=None):
+    """For a tag that already exists: download each model asset GitHub holds under the same filename and compare checksums.
+    Returns a list of problems (empty = every local asset is byte-identical to what is published).
+
+    Version numbers are counted separately on every machine, so a tag can already belong to a DIFFERENT model (this PC's
+    counter restarted at beta.1 while the live model is release beta.6). Re-uploading with --clobber would silently replace
+    the files of that release - possibly the live one."""
+    run = run or subprocess.run                    # looked up at call time, so tests that patch subprocess.run still apply
+    problems = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for local in asset_paths:
+            name = Path(local).name
+            result = run(["gh", "release", "download", tag, "--repo", repo, "--dir", tmp, "--pattern", name],
+                         capture_output=True, text=True)
+            remote = Path(tmp) / name
+            if result.returncode != 0 or not remote.is_file():
+                problems.append(f"{name}: not in the existing release {tag}")
+            elif _sha256(remote) != _sha256(local):
+                problems.append(f"{name}: the release {tag} already holds a DIFFERENT file with this name")
+    return problems
+
+
+def publish(model_type, version=None, repo=None, run=None, dry_run=False):
+    run = run or subprocess.run                    # looked up at call time, so tests that patch subprocess.run still apply
     repo = repo or os.getenv("SMF_GITHUB_REPO")
     if not repo:
         raise SystemExit("No target repo - pass --repo or set SMF_GITHUB_REPO (e.g. youruser/ShowMeFire-Models)")
@@ -31,16 +79,19 @@ def publish(model_type, version=None, repo=None):
     entry = get_model_entry(model_type)
     beta = entry.get("beta")
     if not beta:
-        hint = (
-            "run pipelines/register_fire_behavior_static.py first"
-            if model_type == "fire_behavior_static"
-            else "train one first"
-        )
+        hint = {
+            "fire_behavior_static": "run pipelines/register_fire_behavior_static.py first",
+            "ground_cover_static": "run pipelines/register_ground_cover_static.py first",
+        }.get(model_type, "train one first")
         raise SystemExit(f"No beta candidate registered for {model_type!r} - {hint}")
     if version and beta["version"] != version:
         raise SystemExit(f"Requested version {version!r} does not match current beta {beta['version']!r}")
 
-    tag = f"{model_type}-v{beta['version']}"
+    # Tag by identity (family + date + checksum, models/identity.py): unique by content, so a tag can never already belong to a
+    # different model. Records made before identities existed keep the old per-machine counter tag.
+    from models import identity as model_identity
+    identity = beta.get("identity")
+    tag = model_identity.to_tag(identity) if identity else f"{model_type}-v{beta['version']}"
 
     with tempfile.TemporaryDirectory() as tmp:
         meta_path = Path(tmp) / "metadata.json"
@@ -62,6 +113,7 @@ def publish(model_type, version=None, repo=None):
             asset_paths.append(str(load_active_model_path(model_type, channel="beta")))
         meta_path.write_text(json.dumps({
             "model_type": model_type,
+            "identity": identity,
             "version": beta["version"],
             "performance": beta.get("performance", {}),
             "trained_at": beta.get("trained_at"),
@@ -70,31 +122,57 @@ def publish(model_type, version=None, repo=None):
             # have good scores but are missing all required metadata.
             "model_metadata": beta.get("metadata", {}),
             "assets": published_assets,
+            # The evidence this exact model passed, if there is a head-to-head report for it (not some other candidate's).
+            "evidence": head_to_head_evidence(model_type, beta.get("sha256")),
         }, indent=2))
 
-        exists = subprocess.run(
+        if dry_run:
+            sha = beta.get("sha256")
+            attached = head_to_head_evidence(model_type, sha) is not None
+            lines = [
+                "DRY RUN - nothing is published.",
+                f"  family   {model_type}",
+                f"  identity {identity or '(none: older record)'}",
+                f"  tag      {tag}",
+                f"  repo     {repo}",
+                f"  sha256   {sha or '(multi-asset bundle)'}",
+                "  assets   " + ", ".join(Path(a).name for a in asset_paths),
+                "  evidence " + ("attached (head-to-head for this exact model)" if attached else "none for this exact model"),
+            ]
+            print(os.linesep.join(lines))
+            return {"tag": tag, "identity": identity, "assets": [Path(a).name for a in asset_paths], "dry_run": True}
+
+        exists = run(
             ["gh", "release", "view", tag, "--repo", repo],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         ).returncode == 0
         if exists:
-            # The artifact/version is unchanged; refresh the existing release
-            # so its metadata.json gains the repaired promotion contract.
-            cmd = ["gh", "release", "upload", tag, *asset_paths, str(meta_path),
-                   "--repo", repo, "--clobber"]
+            problems = published_asset_problems(tag, repo, asset_paths, run=run)
+            if problems:
+                raise SystemExit(
+                    f"Refusing to publish: the tag {tag} already exists on {repo} and is a different model.\n  - "
+                    + "\n  - ".join(problems)
+                    + "\nNothing was uploaded. This happens when this computer's version counter reaches a number another "
+                      "machine already published. Train/register a new candidate (or bump the version) so it gets an unused tag.")
+            # Same model files already published: only refresh metadata.json (the repaired promotion contract).
+            # The model files themselves are never re-uploaded.
+            cmd = ["gh", "release", "upload", tag, str(meta_path), "--repo", repo, "--clobber"]
         else:
             cmd = [
                 "gh", "release", "create", tag,
                 *asset_paths, str(meta_path),
                 "--repo", repo,
                 "--prerelease",
-                "--title", f"{model_type} {beta['version']}",
+                "--title", identity or f"{model_type} {beta['version']}",
                 "--notes", f"Beta candidate for {model_type}. Performance: {json.dumps(beta.get('performance', {}))}",
             ]
         print(f"Running: {' '.join(cmd)}")
-        subprocess.run(cmd, check=True)
+        run(cmd, check=True)
 
     print(f"\nPublished {tag} as a pre-release on {repo}.")
-    print(f"Promote when ready with: gh release edit {tag} --repo {repo} --prerelease=false")
+    print("Next: import it on the server (Admin > Models > Import from GitHub Release), shadow-test it, then promote it THERE.\n"
+          "Do not change the release flag by hand: the server marks the live release (and writes live.json) when it promotes.")
+    return {"tag": tag, "identity": identity, "assets": [Path(a).name for a in asset_paths], "dry_run": False}
 
 
 if __name__ == "__main__":

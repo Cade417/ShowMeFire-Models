@@ -61,7 +61,7 @@ def main():
     # of a single run_sync call with one days_back.
     per_source_days_back = {
         "synoptic": args.synoptic_days_back,
-        "rtma": None if not args.rtma_full_history else None,  # rtma never takes --days-back (see registry.py)
+        "rtma": 36500 if args.rtma_full_history else args.rtma_days_back,  # registry turns this into --start
         "rrfs": args.rrfs_days_back,
     }
     per_source_limit = {"synoptic": args.synoptic_limit, "rtma": args.rtma_limit, "rrfs": args.rtma_limit}

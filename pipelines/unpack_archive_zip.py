@@ -18,6 +18,7 @@ Usage:
     python pipelines/unpack_archive_zip.py --zip 20260129.zip
 """
 import argparse
+import filecmp
 import os
 import shutil
 import sys
@@ -56,7 +57,7 @@ def _destination_for(entry_name):
     return None, basename
 
 
-def unpack_zip(zip_path):
+def unpack_zip(zip_path, *, verify_existing=False):
     print(f"Unpacking {zip_path.name}...")
     unrecognized = []
     oversized = []
@@ -80,12 +81,22 @@ def unpack_zip(zip_path):
             dest_dir.mkdir(parents=True, exist_ok=True)
             dest_path = dest_dir / basename
 
-            if dest_path.exists() and dest_path.stat().st_size == info.file_size:
+            if not verify_existing and dest_path.exists() and dest_path.stat().st_size == info.file_size:
                 skipped += 1
                 continue
 
-            with zf.open(info) as src, open(dest_path, "wb") as dst:
-                shutil.copyfileobj(src, dst)
+            temp = dest_path.with_suffix(dest_path.suffix + ".server-restore.tmp")
+            try:
+                with zf.open(info) as src, temp.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                if verify_existing and dest_path.exists():
+                    if not filecmp.cmp(temp, dest_path, shallow=False):
+                        raise ValueError(f"Existing training file differs: {basename}")
+                    skipped += 1
+                    continue
+                temp.replace(dest_path)
+            finally:
+                temp.unlink(missing_ok=True)
             extracted += 1
 
     print(f"  extracted {extracted}, skipped {skipped} (already present)")

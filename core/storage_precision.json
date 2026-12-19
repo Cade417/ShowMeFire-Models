@@ -1,0 +1,10 @@
+{
+  "_comment": "Storage step per variable, in the variable's own units. Values are stored as int16 = round((value - offset) / step); the largest error is step / 2. A variable not listed here, or whose range does not fit in int16 at its step, is stored losslessly.",
+  "t2m": 0.05,
+  "d2m": 0.05,
+  "r2": 0.1,
+  "u10": 0.05,
+  "v10": 0.05,
+  "gust": 0.1,
+  "tp": 0.01
+}

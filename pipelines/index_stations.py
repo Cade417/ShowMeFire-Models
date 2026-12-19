@@ -25,12 +25,14 @@ def index_stations(sample_nc_path=None):
             print("❌ HRRR cache directory not found")
             return
             
-        nc_files = list(hrrr_dir.glob("*.nc"))
+        # A 12z f04-15 training file, never a reference grid or precip-context file that happens to be newest on disk.
+        from core.hrrr_files import training_files
+        nc_files = list(training_files(hrrr_dir)[0].values())
         if not nc_files:
-            print("❌ No HRRR files found in cache/hrrr/")
+            print("❌ No 12z f04-15 HRRR training files found in cache/hrrr/")
             return
-            
-        # Use the most recent file
+
+        # Use the most recent one
         sample_nc_path = max(nc_files, key=lambda x: x.stat().st_mtime)
         print(f"📍 Using most recent HRRR file: {sample_nc_path}")
     

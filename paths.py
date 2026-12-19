@@ -85,6 +85,10 @@ FIRE_WEATHER_INDEX_CANDIDATE_DIR = MODELS_DIR / "fire_weather_index_shadow_candi
 # HREF-style members + REFS/HREF ensprod) - calibration-only model family,
 # see ensemble_fire_danger/__init__.py and docs/ensemble_fire_danger.md.
 CACHE_ENSEMBLE_DIR = CACHE_DIR / "ensemble"
+# Capture-only models the server keeps for future training (restored from the nightly bundle by pipeline/day_restore.py)
+CACHE_GEFS_DIR = CACHE_DIR / "gefs"
+CACHE_NBM_DIR = CACHE_DIR / "nbm"
+CACHE_MRMS_DIR = CACHE_DIR / "mrms"
 ENSEMBLE_FD_DIR = DATA_ROOT / "ensemble_fire_danger"
 ENSEMBLE_FD_DAYS_DIR = ENSEMBLE_FD_DIR / "days"  # one .npz per captured forecast day (panel inputs)
 ENSEMBLE_FD_PANEL = ENSEMBLE_FD_DIR / "panel.parquet"
@@ -106,9 +110,22 @@ FIRE_OUTLOOK_SPLIT_MANIFEST = REPORTS_DIR / "fire_outlook_split_manifest.json"
 FIRE_OUTLOOK_REPORT = REPORTS_DIR / "fire_outlook_offline_evaluation.json"
 FIRE_OUTLOOK_CANDIDATE_DIR = MODELS_DIR / "fire_outlook_candidate"
 
+# fire_escape (given a wildfire starts, the chance it grows large: trained on FPA-FOD final fire size against
+# gridMET daily weather, see fire_escape/__init__.py)
+FIRE_ESCAPE_DIR = DATA_ROOT / "fire_escape"
+FIRE_ESCAPE_SOURCE_DIR = FIRE_ESCAPE_DIR / "source"      # the FPA-FOD archive and gridMET Missouri subsets
+FIRE_ESCAPE_GRIDMET_DIR = FIRE_ESCAPE_SOURCE_DIR / "gridmet"
+FIRE_ESCAPE_DATASET = FIRE_ESCAPE_DIR / "fires.parquet"
+FIRE_ESCAPE_REPORT = REPORTS_DIR / "fire_escape_evaluation.json"
+FIRE_ESCAPE_CANDIDATE_DIR = MODELS_DIR / "fire_escape_candidate"
+FIRE_ESCAPE_COUNTY_DATASET = FIRE_ESCAPE_DIR / "county_days.parquet"      # every county-day 1992-2020 (fire_escape/county_days.py)
+FIRE_ESCAPE_COUNTY_NERIS = FIRE_ESCAPE_DIR / "county_days_neris.parquet"  # 2025-2026 with fire-department outcomes: test only
+FIRE_ESCAPE_COUNTY_REPORT = REPORTS_DIR / "fire_escape_county_evaluation.json"
+FIRE_ESCAPE_COUNTY_CANDIDATE_DIR = MODELS_DIR / "fire_escape_county_candidate"
+
 for _d in (CACHE_HRRR_DIR, CACHE_RTMA_DIR, CACHE_RRFS_DIR, CACHE_FV3HIRES_DIR, ARCHIVE_RAW_DATA_DIR, ARCHIVE_FORECASTS_DIR, ARCHIVE_ZIPS_DIR,
            TRAINING_DATA_DIR, SNAPSHOTS_DIR, MODELS_DIR, PLOTS_DIR, ALIGNED_DIR, REPORTS_DIR, EXPERIMENTS_DIR,
            STATIC_SOURCE_DIR, STATIC_BUNDLE_DIR, FIRE_LABELS_DIR, RISK_FUSION_DIR, FIRE_WEATHER_ML_DIR, FIRE_WEATHER_INDEX_DIR,
-           CACHE_ENSEMBLE_DIR, ENSEMBLE_FD_DIR, ENSEMBLE_FD_DAYS_DIR, DETECTION_DATASET_DIR,
-           FIRE_OUTLOOK_DIR, FIRE_OUTLOOK_RECORDS_DIR):
+           CACHE_ENSEMBLE_DIR, CACHE_GEFS_DIR, CACHE_NBM_DIR, CACHE_MRMS_DIR, ENSEMBLE_FD_DIR, ENSEMBLE_FD_DAYS_DIR, DETECTION_DATASET_DIR,
+           FIRE_OUTLOOK_DIR, FIRE_OUTLOOK_RECORDS_DIR, FIRE_ESCAPE_GRIDMET_DIR):
     _d.mkdir(parents=True, exist_ok=True)

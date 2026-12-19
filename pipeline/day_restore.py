@@ -58,6 +58,11 @@ COMPONENT_PREFIXES: Dict[str, Tuple[str, ...]] = {
     "ensemble": ("cache/ensemble/",),
     "observations": ("archive/raw_data/",),
     "forecasts": ("archive/forecasts/",),
+    # Capture-only models the server keeps for future training (api/services/data_capture). Same folder layout, so they
+    # restore straight into cache/<model>/ and show up on the Data health tab.
+    "gefs": ("cache/gefs/",),
+    "nbm": ("cache/nbm/",),
+    "mrms": ("cache/mrms/",),
 }
 MAX_CROPPED_NC_BYTES = 100 * 1024 * 1024  # see module docstring / unpack_archive_zip.py
 
@@ -103,7 +108,10 @@ def _safe_destination(member_name: str, data_root: Path) -> Optional[Path]:
 
 
 def _allowed(component: str, member_name: str) -> bool:
-    return any(member_name.startswith(prefix) for prefix in COMPONENT_PREFIXES.get(component, ()))
+    # Case-insensitive: the server archives RRFS under `cache/RRFS/` while the prefix here is `cache/rrfs/`, and a
+    # case-sensitive match silently skipped every such member.
+    name = member_name.replace("\\", "/").lower()
+    return any(name.startswith(prefix.lower()) for prefix in COMPONENT_PREFIXES.get(component, ()))
 
 
 def iter_days(source: Path, start: Optional[str] = None, end: Optional[str] = None) -> Iterator[Path]:
@@ -117,7 +125,8 @@ def iter_days(source: Path, start: Optional[str] = None, end: Optional[str] = No
         yield day_dir
 
 
-def restore_day(day_dir: Path, components: List[str], data_root: Path, dry_run: bool, restored: dict) -> dict:
+def restore_day(day_dir: Path, components: List[str], data_root: Path, dry_run: bool, restored: dict,
+                *, verify_existing: bool = False) -> dict:
     counts = {"copied": 0, "already_present": 0, "differs": 0, "refused_oversized": 0,
               "mismatched": 0, "skipped_unlisted": 0, "missing_zip": 0}
     manifest = json.loads((day_dir / "manifest.json").read_text())
@@ -131,6 +140,9 @@ def restore_day(day_dir: Path, components: List[str], data_root: Path, dry_run: 
             continue
         expected = {member["name"]: member for member in info.get("members", [])}
         with zipfile.ZipFile(zip_path) as archive:
+            if verify_existing:
+                listed = {entry.filename for entry in archive.infolist() if not entry.is_dir()}
+                counts["mismatched"] += sum(_allowed(component, name) for name in expected.keys() - listed)
             for entry in archive.infolist():
                 if entry.is_dir():
                     continue
@@ -147,7 +159,16 @@ def restore_day(day_dir: Path, components: List[str], data_root: Path, dry_run: 
                     counts["refused_oversized"] += 1
                     continue
                 if destination.exists():
-                    counts["already_present" if destination.stat().st_size == entry.file_size else "differs"] += 1
+                    matches = destination.stat().st_size == entry.file_size
+                    if matches and verify_existing:
+                        matches = sha256(destination) == member["sha256"]
+                    counts["already_present" if matches else "differs"] += 1
+                    if matches and verify_existing:
+                        restored[str(destination)] = {"status": "complete", "day": day_dir.name, "component": component,
+                                                      "sha256": member["sha256"]}
+                    elif verify_existing:
+                        restored[str(destination)] = {"status": "failed", "day": day_dir.name, "component": component,
+                                                      "expected": member["sha256"]}
                     continue
                 if dry_run:
                     counts["copied"] += 1
@@ -155,10 +176,14 @@ def restore_day(day_dir: Path, components: List[str], data_root: Path, dry_run: 
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 temp = destination.with_suffix(destination.suffix + ".restore.tmp")
                 digest = hashlib.sha256()
-                with archive.open(entry) as source, open(temp, "wb") as output:
-                    for block in iter(lambda: source.read(1024 * 1024), b""):
-                        digest.update(block)
-                        output.write(block)
+                try:
+                    with archive.open(entry) as source, open(temp, "wb") as output:
+                        for block in iter(lambda: source.read(1024 * 1024), b""):
+                            digest.update(block)
+                            output.write(block)
+                except Exception:
+                    temp.unlink(missing_ok=True)
+                    raise
                 if digest.hexdigest() != member["sha256"]:
                     temp.unlink(missing_ok=True)
                     counts["mismatched"] += 1
@@ -221,7 +246,8 @@ def main() -> int:
                      end=args.end, limit=args.limit, dry_run=args.dry_run)
     print(f"days={totals['days']} copied={totals['copied']} already_present={totals['already_present']} "
           f"differs={totals['differs']} refused_oversized={totals['refused_oversized']} "
-          f"mismatched={totals['mismatched']} missing_zip={totals['missing_zip']}")
+          f"mismatched={totals['mismatched']} missing_zip={totals['missing_zip']} "
+          f"skipped_not_training_input={totals['skipped_unlisted']}")
     if totals["incomplete_days"]:
         print(f"NOTE: {len(totals['incomplete_days'])} day bundle(s) are marked incomplete in their manifest "
               f"(restored whatever components were present): {', '.join(totals['incomplete_days'][:5])}"

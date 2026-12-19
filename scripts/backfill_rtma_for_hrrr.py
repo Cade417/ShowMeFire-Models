@@ -21,7 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import paths
 from spatial.rtma_capture import fetch_rtma, validate_rtma
 
-HRRR_FILE_RE = re.compile(r"^hrrr_(\d{8})_(\d{2})z_(.*)\.nc$")
+# Forecast runs only (a lead range like f04-15): `.*` used to match `hrrr_..._reference.nc` too, and fetching RTMA for a
+# reference grid is wasted work that then made the aligned-dataset build abort on a run with no precipitation.
+HRRR_FILE_RE = re.compile(r"^hrrr_(\d{8})_(\d{2})z_(f\d{2}-\d{2})\.nc$")
 LEAD_RANGE_RE = re.compile(r"f(\d{2})-(\d{2})")
 MANIFEST_PATH = paths.CACHE_RTMA_DIR / "backfill_manifest.json"
 
