@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 from .trees import sha256
 
-MODULES = ("__init__.py", "contracts.py", "regrid.py", "criteria.py", "risk.py", "moisture.py", "trees.py", "runtime.py", "verification.py", "sources.py", "weathernext.py", "fuel_state.py", "corrections.py", "behavior.py", "fuel_models.json")
+MODULES = ("__init__.py", "contracts.py", "regrid.py", "criteria.py", "risk.py", "moisture.py", "trees.py", "runtime.py", "verification.py", "sources.py", "weathernext.py", "fuel_state.py", "corrections.py", "behavior.py", "fuel_models.json", "station_mos.py")
 
 
 def export(api_root):

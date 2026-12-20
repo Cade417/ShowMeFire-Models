@@ -217,6 +217,26 @@ class TrainTarget:
 
 TRAIN_TARGETS: List[TrainTarget] = [
     TrainTarget(
+        model_type="nexgen_firewx", label="NEXGEN-FIREWX (advisory beta)",
+        steps=[
+            TrainStep("Fit and evaluate V3", module="fire_weather_hybrid.train_station_v3",
+                      args=["--historical", "{env:SMF_NEXGEN_HISTORY}", "--previous", "{env:SMF_NEXGEN_PREVIOUS}",
+                            "--output", "{env:SMF_NEXGEN_CANDIDATE}"]),
+            TrainStep("Register advisory beta", module="fire_weather_hybrid.register_nexgen_beta", stage="register",
+                      args=["--candidate", "{env:SMF_NEXGEN_CANDIDATE}"]),
+        ],
+        release="assets",
+        report_adapter="nexgen",
+        report_path=Path(os.getenv("SMF_NEXGEN_CANDIDATE", str(paths.MODELS_DIR / "nexgen_firewx_candidate"))) / "evaluation.json",
+        note="Configure SMF_NEXGEN_HISTORY, SMF_NEXGEN_PREVIOUS and a new SMF_NEXGEN_CANDIDATE directory. "
+             "The V3 fit includes the frozen and forward evaluations before registration.",
+    ),
+    TrainTarget(
+        model_type="station_mos", label="Missouri station fire weather (shadow MOS)",
+        module="fire_weather_hybrid.train_station_mos",
+        note="Replays archived 09Z/12Z station forecasts against RAWS. Local evaluation only, under data/station-mos.",
+    ),
+    TrainTarget(
         model_type="fuel_moisture", label="Fuel moisture (XGBoost)",
         # One script does data prep, fit and "register a local beta"; the second step is the part that matters for a
         # decision: score it against the LIVE model on the same held-out rows (retrain_fuel_moisture.py only compares

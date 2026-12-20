@@ -73,10 +73,12 @@ def _fetch_chunk(chunk_start, chunk_end, token, states, networks, ignored):
     raise last_exc
 
 
-def run(args, manifest_path: Path = MANIFEST_PATH):
+def run(args, manifest_path: Path | None = None):
     end = datetime.now(timezone.utc) if args.end is None else datetime.fromisoformat(args.end).replace(tzinfo=timezone.utc)
     start = end - timedelta(days=args.days_back) if args.start is None else datetime.fromisoformat(args.start).replace(tzinfo=timezone.utc)
     archive_dir = Path(args.archive_dir) if args.archive_dir else paths.ARCHIVE_RAW_DATA_DIR
+    if manifest_path is None:
+        manifest_path = archive_dir / MANIFEST_PATH.name
     archive_dir.mkdir(parents=True, exist_ok=True)
     states = args.states.split(",") if args.states else DEFAULT_STATES
     networks = [int(n) for n in args.networks.split(",")] if args.networks else DEFAULT_NETWORKS
@@ -120,15 +122,19 @@ def run(args, manifest_path: Path = MANIFEST_PATH):
             chunk_start, chunk_end = futures[future]
             chunk_days = [chunk_start + timedelta(days=i) for i in range((chunk_end - chunk_start).days)]
             chunk_days = [d.date() for d in chunk_days if d.date() in target_days]
+            # One missing day fetches the whole chunk. Preserve existing valid captures.
+            chunk_days = [d for d in chunk_days if args.force or not day_states[d.isoformat()][1]]
             try:
                 by_day = future.result()
             except Exception as exc:
                 category = classify_failure(exc)
-                logging.error("chunk %s-%s %s failure: %s", chunk_start.date(), chunk_end.date(), category, exc)
+                # Request exceptions can include the query string and API token.
+                reason = type(exc).__name__
+                logging.error("chunk %s-%s %s failure: %s", chunk_start.date(), chunk_end.date(), category, reason)
                 for day in chunk_days:
                     key = day.isoformat()
                     manifest["days"][key] = {**manifest["days"].get(key, {}), "status": "failed",
-                                              "error": str(exc), "error_class": category,
+                                              "error": reason, "error_class": category,
                                               "updated_at": datetime.now(timezone.utc).isoformat()}
                     unresolved.append(key)
                 write_manifest(manifest, manifest_path)

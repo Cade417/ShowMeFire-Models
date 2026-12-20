@@ -59,6 +59,9 @@ def split_by_day(response: dict, ignored_stations: set | None = None) -> dict[st
 
         for day, indices in day_indices.items():
             day_response = by_day.setdefault(day, {"STATION": []})
+            # The station's own UNITS typically describes only position and elevation.
+            if "UNITS" in response:
+                day_response["UNITS"] = response["UNITS"]
             day_obs = {"date_time": [times[i] for i in indices]}
             for key, values in obs.items():
                 if key == "date_time":

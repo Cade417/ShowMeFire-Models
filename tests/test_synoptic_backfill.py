@@ -27,6 +27,24 @@ def fake_response(day_strs, station_id="ASLM7"):
 
 
 class SynopticBackfillTests(unittest.TestCase):
+    def test_units_survive_split_and_existing_neighbor_is_preserved(self):
+        from spatial.synoptic_capture import split_by_day
+        response = fake_response(["2026-07-01", "2026-07-02"])
+        response["UNITS"] = {"air_temp": "Fahrenheit", "wind_speed": "knots", "fuel_moisture": "gm"}
+        response["STATION"][0]["UNITS"] = {"position": "ft"}
+        with tempfile.TemporaryDirectory() as root:
+            archive = Path(root)
+            current = archive / "raw_data_20260701.json"
+            current.write_text('{"STATION": [], "original": true}')
+            with patch.object(backfill, "get_ignored_stations", return_value=set()), \
+                 patch.object(backfill, "_fetch_chunk", return_value=split_by_day(response)):
+                self.assertEqual(backfill.run(args(archive_dir=root, end="2026-07-02")), 0)
+            self.assertTrue(json.loads(current.read_text())["original"])
+            saved = json.loads((archive / "raw_data_20260702.json").read_text())
+            self.assertEqual(saved["UNITS"], response["UNITS"])
+            self.assertEqual(saved["STATION"][0]["UNITS"], {"position": "ft"})
+            self.assertTrue((archive / "backfill_manifest.json").exists())
+
     def test_dry_run_performs_no_fetch_or_manifest_write(self):
         with tempfile.TemporaryDirectory() as root:
             archive = Path(root) / "raw_data"; manifest = archive / "manifest.json"

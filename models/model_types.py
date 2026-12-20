@@ -25,6 +25,7 @@ KNOWN_MODEL_TYPES = [
     "fire_weather_ml",
     "fire_weather_index",
     "ensemble_fire_danger",
+    "nexgen_firewx",
     "fuel_moisture_station_guarded",         # server-side "v4"
     "fuel_moisture_station_summer_guarded",  # server-side "v5"
     "fuel_moisture_station_hybrid",

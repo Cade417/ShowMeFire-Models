@@ -20,6 +20,8 @@ Start here. One command runs everything in this repo:
 
 ## How a model is described
 
+For the local 09Z and 12Z station forecast correction model, see [Station fire-weather guidance](station_mos.md).
+
 Every model is one entry in [`pipeline/registry.py`](../pipeline/registry.py): its steps, each tagged with a stage.
 
 | Stage | Meaning |

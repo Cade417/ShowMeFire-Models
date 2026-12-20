@@ -151,7 +151,35 @@ def from_fire_escape(report: dict, report_path: Path) -> dict:
             "overall_pass": None, "independent_test": independent, "advisory_only": True, "version": report.get("version")}
 
 
-ADAPTERS: Dict[str, Callable[[dict, Path], dict]] = {"gates": from_gates, "checks": from_checks, "fire_escape": from_fire_escape}
+def from_nexgen(report: dict, report_path: Path) -> dict:
+    frozen = report["historical_frozen"]
+    recall = frozen["Elevated"]["v3_review"]["recall"]
+    previous_recall = frozen["Elevated"]["v2_review"]["recall"]
+    headline = (_headline("Historical frozen Elevated+ recall", recall, True,
+                          {"V2": previous_recall} if previous_recall is not None else {})
+                if recall is not None else None)
+
+    def metrics(row, review):
+        result = []
+        for tier in ("Elevated", "Critical", "Extreme"):
+            for name in ("recall", "precision", "critical_success_index", "false_alarms"):
+                value = row[tier][review].get(name)
+                if value is not None:
+                    result.append(_metric(f"{tier}+ {name}", value, name != "false_alarms"))
+        return result
+
+    return {"dataset": {"sha256": None, "rows": frozen["rows"]},
+            "headline": headline,
+            "metrics": metrics(frozen, "v3_review"), "baselines": [{"name": "V2", "metrics": metrics(frozen, "v2_review")}],
+            "gates": [{"name": "Prospective severe-event validation", "status": "deferred", "detail": "Extreme validation remains insufficient."},
+                      {"name": "Statewide spatial validation", "status": "deferred", "detail": "The grid transfer requires independent verification."}],
+            "overall_pass": None, "advisory_only": True,
+            "independent_test": {"name": "Modern forward station archive", "metrics": metrics(report["modern_forward"], "v3_review"),
+                                 "baselines": [{"name": "V2", "metrics": metrics(report["modern_forward"], "v2_review")}]}}
+
+
+ADAPTERS: Dict[str, Callable[[dict, Path], dict]] = {"gates": from_gates, "checks": from_checks, "fire_escape": from_fire_escape,
+                                                  "nexgen": from_nexgen}
 
 
 # --- summaries --------------------------------------------------------------------------------------------
@@ -169,6 +197,11 @@ def summarize(target) -> Optional[dict]:
     """The smf-report-1 summary of a registry target's latest report; None when it has no adapter or no report yet."""
     adapter = ADAPTERS.get(target.report_adapter)
     path = target.report_path
+    if target.report_adapter == "nexgen":
+        from models.versioning import get_model_entry, API_DIR
+        evaluation = (get_model_entry(target.model_type).get("beta") or {}).get("assets", {}).get("evaluation")
+        if evaluation:
+            path = API_DIR / evaluation["file"]
     if adapter is None or path is None or not Path(path).is_file():
         return None
     path = Path(path)

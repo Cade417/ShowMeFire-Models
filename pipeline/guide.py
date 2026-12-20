@@ -49,6 +49,7 @@ GUIDE: Dict[str, dict] = {
     "fire_weather_ml": {"summary": "A model that imitates the hourly fire-weather index at stations.", "fresh": True},
     "fire_weather_index": {"summary": "The fire-weather danger index. The weights are fixed; only the category cutoffs (low, high, extreme...) are calibrated.", "fresh": True},
     "ensemble_fire_danger": {"summary": "Fire danger from the HREF/REFS ensemble forecasts, as a probability.", "fresh": True},
+    "nexgen_firewx": {"summary": "NEXGEN-FIREWX forecasts station weather and reviews Elevated, Critical and Extreme fire danger. Advisory beta with separate historical and modern evaluation.", "fresh": True},
     "fire_outlook": {"summary": "The seven-day fire outlook: checks past forecasts against what happened and calibrates them.", "fresh": True,
                      "needs": [("Verification records", "fire_outlook/verification", "dir",
                                 "Exported by the fire-outlook worker on the server.")]},
